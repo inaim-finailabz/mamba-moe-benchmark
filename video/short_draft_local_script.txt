@@ -1,0 +1,17 @@
+I trained six AI architectures on a laptop. The winner was not the Transformer.
+
+GPT, Claude and most chatbots are Transformers. They pay two costs. Memory grows with every word you give them.
+
+And every weight in the model runs for every single word.
+
+Mamba fixes the first cost. It squeezes the past into a fixed size state, so memory stays flat.
+
+Mixture of Experts fixes the second. A router sends each word to just two of eight experts.
+
+Combine them, and you get the design behind IBM Granite 4, A I 21 Jamba and NVIDIA Nemotron.
+
+Same compute per word. MoE-Mamba came out best, about 17 percent lower loss than the Transformer.
+
+At thirty two thousand tokens, the Transformer's memory needs 4.0 gigabytes. Mamba needs 8.6 megabytes.
+
+The catch: Mamba is weaker at exact recall. So the best models keep a few attention layers. Full code and results in the link.

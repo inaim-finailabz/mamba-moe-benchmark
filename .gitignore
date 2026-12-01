@@ -1,0 +1,12 @@
+# macOS / external-volume metadata
+._*
+.DS_Store
+# python
+__pycache__/
+*.pyc
+.venv/
+# data is downloaded (see README)
+data/
+# first run had an init bug; kept locally only
+results_v1/
+results_log.txt

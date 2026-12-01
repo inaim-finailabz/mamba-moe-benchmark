@@ -1,0 +1,247 @@
+<title>Transformer, Mamba, MoE</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: technical explainer for an engineer weighing architectures
+   IDEA a map of the two bottlenecks of a language model, with each architecture placed on it
+   PICTURE a large 2-axis map: context memory (x) vs share of weights used per token (y), arrows showing what each fix moves
+   COLOUR sky field #4fb3e8, white, ink #10223a, orange #ff7a1a for the target corner; night #0b1726
+   TYPE Outfit 600 + Inter
+   LAYOUT laptop: sky band with title + finding over the full-width map; phone: title, map, then cards stacked */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e8f1fa);--mute:light-dark(#4a5d75,#9fb3c8);--sky:light-dark(#4fb3e8,#1d4f78);--skyink:light-dark(#08233a,#eaf6ff);--soft:light-dark(#eaf5fc,#12253a);--line:light-dark(#c9dbe8,#29425c);--hot:#ff7a1a;--dense:light-dark(#10223a,#cfe2f3);--ssm:light-dark(#1f7fb8,#6cc4f2)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip;margin:0}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;letter-spacing:-.02em;line-height:1.08;margin:0}
+h1{font-size:clamp(32px,4.6vw,50px);font-weight:600;max-width:20ch}
+h2{font-size:clamp(24px,2.6vw,32px);font-weight:600;max-width:32ch;margin-bottom:14px}
+h3{font-size:20px;font-weight:600}
+p{margin:0 0 12px;max-width:68ch}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--sky);color:var(--skyink);margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + 2.4rem);padding-bottom:0}
+.hero .top{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:32px;align-items:end;margin-bottom:24px}
+.hero .lede{font-size:17px;margin:0}
+.mapbox{background:var(--bg);border-radius:14px 14px 0 0;padding:18px 18px 8px}
+.fig{position:relative;min-height:470px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{paint-order:stroke;stroke:var(--bg);stroke-width:4px;font-family:Inter,sans-serif}
+.note{font-size:13px;color:var(--mute);margin:6px 0 0}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}
+.card{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.card svg{width:100%;height:auto;display:block}
+.card .who{font-size:13px;color:var(--mute);margin:0}
+.kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 10px;font-size:15px;margin:0}
+.kv dt{font-weight:600}.kv dd{margin:0}
+.kv dt.s{color:var(--ssm)}.kv dt.c{color:var(--hot)}
+.rows{border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:5.5em minmax(0,13em) minmax(0,1fr);gap:16px;padding:12px 0;border-bottom:1px solid var(--line);align-items:baseline}
+.row .y{font-family:Outfit,sans-serif;font-weight:600;font-size:20px;white-space:nowrap}
+.row b{font-weight:600}
+.tag{display:inline-block;font-size:13px;padding:1px 8px;border-radius:99px;background:var(--soft);border:1px solid var(--line);margin-left:6px;white-space:nowrap}
+.tag.h{border-color:var(--hot);color:light-dark(#b24c00,#ffb37a)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px}
+.verdict{border-left:4px solid var(--hot);padding-left:18px}
+code{font-size:14px;background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+@media(max-width:1000px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.hero .top,.two{grid-template-columns:minmax(0,1fr);gap:14px}.row{grid-template-columns:4.2em minmax(0,1fr)}.row .d{grid-column:2}.fig{min-height:520px}}
+@media(max-width:520px){.cards{grid-template-columns:minmax(0,1fr)}}
+</style>
+
+<section class="band hero"><div class="wrap">
+  <div class="top">
+    <h1>Every new architecture is fixing one of two costs in the Transformer</h1>
+    <p class="lede">Attention makes memory grow with every token of context. Dense layers use every weight for every token. Mamba attacks the first cost and MoE the second. Combined, they aim at the corner where neither cost bites.</p>
+  </div>
+  <div class="mapbox"><div class="fig" id="map"></div>
+  <p class="note">Positions are qualitative. GPT and Claude are both Transformer-based, but neither OpenAI nor Anthropic publishes the internals of current models, so they are not plotted. GPT-4 is widely <i>reported</i> to be MoE, which its maker has never confirmed.</p></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>What each one is trying to solve</h2>
+  <div class="cards">
+    <div class="card">
+      <h3>Transformer</h3><p class="who">GPT series, Claude, Llama, Gemma</p>
+      <svg viewBox="0 0 220 120" aria-label="Every token attends to every earlier token">
+        <g id="arcs"></g>
+        <g fill="var(--dense)"><circle cx="20" cy="100" r="7"/><circle cx="56" cy="100" r="7"/><circle cx="92" cy="100" r="7"/><circle cx="128" cy="100" r="7"/><circle cx="164" cy="100" r="7"/><circle cx="200" cy="100" r="9" fill="var(--hot)"/></g>
+      </svg>
+      <dl class="kv"><dt class="s">Solved</dt><dd>RNNs trained one token at a time and forgot. Attention lets every token look straight at every other, all in parallel.</dd><dt class="c">Costs</dt><dd>Work grows with n² and the KV cache grows with every token, so long context is slow and memory-hungry.</dd></dl>
+    </div>
+    <div class="card">
+      <h3>Mamba (SSM)</h3><p class="who">Mamba, Mamba-2, Falcon Mamba, Codestral Mamba</p>
+      <svg viewBox="0 0 220 120" aria-label="Tokens update one fixed-size state">
+        <rect x="70" y="14" width="80" height="40" rx="8" fill="var(--ssm)"/><text x="110" y="39" text-anchor="middle" font-size="13" fill="#fff" style="stroke:none">state h</text>
+        <g fill="var(--dense)"><circle cx="20" cy="100" r="7"/><circle cx="56" cy="100" r="7"/><circle cx="92" cy="100" r="7"/><circle cx="128" cy="100" r="7"/><circle cx="164" cy="100" r="7"/><circle cx="200" cy="100" r="9" fill="var(--hot)"/></g>
+        <g stroke="var(--ssm)" stroke-width="2" fill="none"><path d="M20 92 C20 70 80 70 90 56"/><path d="M56 92 L96 56"/><path d="M92 92 L104 56"/><path d="M128 92 L116 56"/><path d="M164 92 L126 56"/><path d="M150 34 C190 34 200 60 200 90" stroke="var(--hot)" stroke-width="2.5"/></g>
+      </svg>
+      <dl class="kv"><dt class="s">Solves</dt><dd>Cost grows linearly with length and decoding needs a fixed-size state, so 1K or 1M tokens cost the same per step.</dd><dt class="c">Costs</dt><dd>The past is compressed, so exact recall (copying, looking up a fact from earlier in the prompt) is weaker.</dd></dl>
+    </div>
+    <div class="card">
+      <h3>Mixture of Experts</h3><p class="who">Mixtral, DeepSeek-V3, Qwen3 MoE, Llama 4</p>
+      <svg viewBox="0 0 220 120" aria-label="A router sends each token to 2 of 8 experts">
+        <circle cx="110" cy="104" r="9" fill="var(--hot)"/>
+        <rect x="88" y="66" width="44" height="20" rx="5" fill="var(--dense)"/><text x="110" y="80" text-anchor="middle" font-size="11" fill="var(--bg)" style="stroke:none">router</text>
+        <g id="experts"></g>
+      </svg>
+      <dl class="kv"><dt class="s">Solves</dt><dd>Keeps far more weights (knowledge) without more compute per token: a router picks 2 of 8 experts, so ¼ of the FFN runs.</dd><dt class="c">Costs</dt><dd>All experts must still sit in memory, routing must stay balanced, and training is less stable.</dd></dl>
+    </div>
+    <div class="card">
+      <h3>Hybrid MoE-Mamba</h3><p class="who">Jamba, Nemotron 3 Nano, Granite 4.0, Qwen3-Next</p>
+      <svg viewBox="0 0 220 120" aria-label="Layer stack: mostly Mamba, some attention, MoE throughout">
+        <g id="stack"></g>
+      </svg>
+      <dl class="kv"><dt class="s">Solves</dt><dd>Both costs at once: most layers are SSM (cheap context), MoE everywhere (cheap capacity), a few attention layers to restore exact recall.</dd><dt class="c">Costs</dt><dd>More moving parts, fewer mature kernels and tools, and less is known about how it scales at the frontier.</dd></dl>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" style="background:var(--soft)"><div class="wrap">
+  <h2>The combination is already shipping, mostly as hybrids</h2>
+  <div class="rows" id="timeline"></div>
+</div></section>
+
+<section class="band"><div class="wrap two">
+  <div class="verdict">
+    <h2>My take: the next step for efficiency, not a new kind of intelligence</h2>
+    <p>MoE plus SSM is a real direction, and nearly every open model released since 2025 that pushes long context cheaply uses some version of it. What it buys is <b>cost</b>: more parameters per FLOP, and long context without a growing cache. It does not by itself make a model reason better. Quality still comes mainly from data, scale and post-training.</p>
+    <p>Pure Mamba has not replaced attention, because compressed memory loses exact recall. The winning pattern so far is <b>mostly linear layers, a few attention layers and sparse MoE throughout</b>. That is a hybrid, not a replacement.</p>
+  </div>
+  <div>
+    <h2>Other contenders on the same map</h2>
+    <p><b>Linear attention and delta rules</b> (Gated DeltaNet, used in Qwen3-Next; MiniMax lightning attention) give a fixed-size state like Mamba, with a different update rule.</p>
+    <p><b>Recurrent families</b>: RWKV-7 and xLSTM also give constant-memory decoding.</p>
+    <p><b>Attention made cheaper</b>: sliding windows, multi-head latent attention (DeepSeek) and sparse attention shrink the KV cache without dropping attention.</p>
+    <p><b>Memory modules</b>: research such as Titans adds a learned long-term memory alongside attention.</p>
+  </div>
+</div></section>
+
+<section class="band" style="background:var(--soft)"><div class="wrap">
+  <h2>Benchmark: MoE + Mamba wins on quality and memory at the same compute</h2>
+  <p>Six models trained from scratch on an M1 Max, same 6M bytes of TinyStories (byte-level), same steps and optimiser, about 6–8M active parameters each. Lower bits per byte is better.</p>
+  <div class="two" style="margin-top:22px">
+    <div>
+      <h3 style="margin-bottom:12px">Validation quality (bits per byte)</h3>
+      <div id="bars"></div>
+      <p class="note">Total / active parameters shown under each name. MoE models hold about 3× the weights but run the same compute per token.</p>
+    </div>
+    <div>
+      <h3 style="margin-bottom:12px">Generation memory as context grows</h3>
+      <div class="fig" id="mem" style="min-height:330px"></div>
+      <p class="note">Cache per batch of 8 sequences, log scale. The sliding window caps at 128 tokens; Mamba's state never grows.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap two">
+  <div>
+    <h2>What the numbers say</h2>
+    <p><b>MoE helps both families.</b> Same active compute, lower loss: Transformer 1.330 → 1.242, Mamba 1.139 → 1.101.</p>
+    <p><b>Mamba beats attention here</b>, and the hybrid lands with MoE-Mamba (1.110 vs 1.101). Its two attention layers bring its cache back, to 1 GB at 32K tokens instead of 4 GB.</p>
+    <p><b>Sliding-window MoE matches full-attention MoE</b> (1.237 vs 1.242): short stories rarely need more than 128 bytes back. Its memory stays flat at 16 MB.</p>
+    <p><b>The cost is training speed.</b> Pure-PyTorch Mamba trains at 15K tokens/s against the Transformer's 38K. Real deployments use fused CUDA kernels that close most of that gap.</p>
+  </div>
+  <div>
+    <h2>Read with care</h2>
+    <p>Tiny models, one seed, 6M bytes, about 30 seconds of a GPU's work. Byte-level text favours Mamba, which is known to be strong at it. Recall-heavy tasks, where attention wins, are not tested here.</p>
+    <p>Per-token decode speed on a laptop GPU is dominated by overhead at this size, so only the memory column is trustworthy. The larger run on the RTX 4070 Ti SUPER (200M bytes, 40M active parameters, context up to 65K) is set up in <code>run_gpu.sh</code>.</p>
+    <div class="scroll"><table id="tbl" style="border-collapse:collapse;width:100%;font-size:14px;margin-top:8px"></table></div>
+  </div>
+</div></section>
+
+<script>
+{
+const svgNS='http://www.w3.org/2000/svg';
+// transformer arcs: last token attends to all, plus a few faint others
+let a='';const xs=[20,56,92,128,164,200];
+for(let j=1;j<xs.length;j++)for(let i=0;i<j;i++){const hot=j===5;const x1=xs[i],x2=xs[j],r=(x2-x1)/2;a+=`<path d="M${x1} 92 A${r} ${Math.min(r,80)} 0 0 1 ${x2} 92" fill="none" stroke="${hot?'var(--hot)':'var(--line)'}" stroke-width="${hot?2:1}"/>`}
+document.getElementById('arcs').innerHTML=a;
+// experts
+let e='';for(let i=0;i<8;i++){const x=8+i*26.5,on=i===2||i===5;e+=`<rect x="${x}" y="10" width="22" height="30" rx="4" fill="${on?'var(--hot)':'var(--soft)'}" stroke="var(--line)"/>`;if(on)e+=`<path d="M110 66 L${x+11} 40" stroke="var(--hot)" stroke-width="2"/>`}
+e+=`<path d="M110 95 L110 86" stroke="var(--hot)" stroke-width="2"/>`;
+document.getElementById('experts').innerHTML=e;
+// hybrid stack: 8 layers, attention at index 2 and 6
+let s='';for(let i=0;i<8;i++){const y=8+i*13.5,att=i%4===2;s+=`<rect x="20" y="${y}" width="120" height="11" rx="3" fill="${att?'var(--dense)':'var(--ssm)'}"/><rect x="146" y="${y}" width="54" height="11" rx="3" fill="var(--hot)" opacity=".85"/>`}
+s+=`<text x="80" y="117" text-anchor="middle" font-size="10" fill="var(--mute)" style="stroke:none">Mamba / attention</text><text x="173" y="117" text-anchor="middle" font-size="10" fill="var(--mute)" style="stroke:none">MoE</text>`;
+document.getElementById('stack').innerHTML=s;
+
+const T=[
+ ['2017','Transformer','“Attention Is All You Need”: parallel training, quadratic attention.',''],
+ ['2017','Sparsely-gated MoE','Shazeer et al.: thousands of experts, a router picks a few per token.',''],
+ ['2023','Mamba','Gu &amp; Dao: selective state-space model, linear time, fixed-size state.',''],
+ ['2023','Mixtral 8x7B','Open MoE Transformer: about 47B total, 13B active, top-2 of 8.',''],
+ ['2024','MoE-Mamba, BlackMamba','First papers to put MoE into Mamba; both report faster training than plain Mamba.','h'],
+ ['2024','Jamba','AI21: Mamba + attention (1:7) + MoE every other layer; 52B total, 12B active, 256K context.','h'],
+ ['2024','Mamba-2','State-space duality: the scan becomes matrix multiplies (the version used here).',''],
+ ['2025','Qwen3-Next, MiniMax-01','Linear attention mixed with full attention, plus very sparse MoE.','h'],
+ ['2025','Granite 4.0, Nemotron 3 Nano','IBM and NVIDIA ship hybrid Mamba-2/Transformer models, including MoE versions.','h'],
+];
+document.getElementById('timeline').innerHTML=T.map(r=>`<div class="row"><span class="y">${r[0]}</span><b>${r[1]}${r[3]?'<span class="tag h">MoE + SSM</span>':''}</b><span class="d">${r[2]}</span></div>`).join('');
+
+// the map
+const box=document.getElementById('map');
+const P=[
+ {n:'Transformer',s:'GPT-2/3, Llama 3, Gemma',x:.86,y:.84,c:'var(--dense)'},
+ {n:'MoE Transformer',s:'Mixtral, DeepSeek-V3, Llama 4',x:.86,y:.30,c:'var(--dense)'},
+ {n:'Mamba',s:'Mamba-2, Falcon Mamba',x:.12,y:.84,c:'var(--ssm)'},
+ {n:'MoE-Mamba',s:'MoE-Mamba, BlackMamba',x:.12,y:.22,c:'var(--hot)'},
+ {n:'Hybrid MoE',s:'Jamba, Nemotron 3 Nano, Qwen3-Next',x:.33,y:.30,c:'var(--hot)'},
+];
+const draw=()=>{
+ const W=box.clientWidth,H=box.clientHeight,narrow=W<560;
+ const m={l:narrow?28:44,r:16,t:22,b:narrow?52:44};const w=W-m.l-m.r,h=H-m.t-m.b;
+ const X=v=>m.l+v*w,Y=v=>m.t+v*h;
+ let o=`<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--hot)"/></marker></defs>`;
+ o+=`<rect x="${X(0)}" y="${Y(0)}" width="${w*.5}" height="${h*.5}" fill="var(--hot)" opacity=".09"/>`;
+ o+=`<text x="${X(.02)}" y="${Y(.05)}" font-size="13" font-weight="600" fill="light-dark(#b24c00,#ffb37a)">Target: cheap context and cheap capacity</text>`;
+ o+=`<line x1="${X(0)}" y1="${Y(1)}" x2="${X(1)}" y2="${Y(1)}" stroke="var(--line)"/><line x1="${X(0)}" y1="${Y(0)}" x2="${X(0)}" y2="${Y(1)}" stroke="var(--line)"/>`;
+ o+=`<line x1="${X(.5)}" y1="${Y(0)}" x2="${X(.5)}" y2="${Y(1)}" stroke="var(--line)" stroke-dasharray="3 4"/><line x1="${X(0)}" y1="${Y(.5)}" x2="${X(1)}" y2="${Y(.5)}" stroke="var(--line)" stroke-dasharray="3 4"/>`;
+ o+=`<text x="${X(0)}" y="${Y(1)+20}" font-size="13" fill="var(--mute)">Fixed-size state</text><text x="${X(1)}" y="${Y(1)+20}" text-anchor="end" font-size="13" fill="var(--mute)">KV cache grows</text>`;
+ o+=`<text x="${X(.5)}" y="${Y(1)+(narrow?40:36)}" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ink)">Memory per token as context grows →</text>`;
+ o+=`<text transform="translate(${m.l-(narrow?12:18)} ${Y(.5)}) rotate(-90)" text-anchor="middle" font-size="13" font-weight="600" fill="var(--ink)">← Fewer weights used per token</text>`;
+ // arrows from transformer
+ const t=P[0];
+ o+=`<path d="M${X(t.x)-14} ${Y(t.y)} L${X(.2)} ${Y(t.y)}" stroke="var(--hot)" stroke-width="2.5" marker-end="url(#ah)"/>`;
+ o+=`<path d="M${X(t.x)} ${Y(t.y)-14} L${X(t.x)} ${Y(.38)}" stroke="var(--hot)" stroke-width="2.5" marker-end="url(#ah)"/>`;
+ o+=`<path d="M${X(t.x)-12} ${Y(t.y)-12} L${X(.2)} ${Y(.3)}" stroke="var(--hot)" stroke-width="1.5" stroke-dasharray="5 5" marker-end="url(#ah)"/>`;
+ o+=`<text x="${X(.53)}" y="${Y(t.y)-10}" text-anchor="middle" font-size="13" fill="var(--ink)">SSM replaces attention</text>`;
+ o+=`<text x="${X(t.x)-10}" y="${Y(.60)}" text-anchor="end" font-size="13" fill="var(--ink)">MoE sparsifies FFN</text>`;
+ P.forEach((p,i)=>{const cx=X(p.x),cy=Y(p.y),left=p.x>.6;const anchor=left?'end':'start',dx=left?-16:16;
+  o+=`<circle cx="${cx}" cy="${cy}" r="${i===4||i===3?10:9}" fill="${p.c}"/>`;
+  o+=`<text x="${cx+dx}" y="${cy-3}" text-anchor="${anchor}" font-size="${narrow?14:16}" font-weight="600" font-family="Outfit,Inter,sans-serif" fill="var(--ink)">${p.n}</text>`;
+  if(!narrow||i!==4)o+=`<text x="${cx+dx}" y="${cy+15}" text-anchor="${anchor}" font-size="13" fill="var(--mute)">${p.s}</text>`;
+  else o+=`<text x="${cx+dx}" y="${cy+15}" text-anchor="${anchor}" font-size="13" fill="var(--mute)">Jamba, Qwen3-Next</text>`;
+ });
+ box.innerHTML=`<svg xmlns="${svgNS}" width="${W}" height="${H}">${o}</svg>`;
+};
+const ro=new ResizeObserver(draw);ro.observe(box);
+
+// ---- benchmark results (results/*.json, run 2026-12-01) ----
+const R=[
+ {k:'moe_mamba',n:'MoE-Mamba',bpb:1.1010,tps:10699,tot:20.33,act:7.75,c:'var(--hot)'},
+ {k:'hybrid',n:'Hybrid (Jamba-style)',bpb:1.1104,tps:12313,tot:19.99,act:7.41,c:'var(--hot)'},
+ {k:'mamba',n:'Mamba',bpb:1.1394,tps:14515,tot:7.73,act:7.73,c:'var(--ssm)'},
+ {k:'moe_swa',n:'MoE + sliding window',bpb:1.2374,tps:20220,tot:18.96,act:6.38,c:'var(--dense)'},
+ {k:'moe_transformer',n:'MoE Transformer',bpb:1.2421,tps:20218,tot:18.96,act:6.38,c:'var(--dense)'},
+ {k:'transformer',n:'Transformer',bpb:1.3303,tps:37887,tot:6.36,act:6.36,c:'var(--dense)'},
+];
+const lo=1.0,hi=1.36;
+document.getElementById('bars').innerHTML=R.map(r=>`<div style="display:grid;grid-template-columns:minmax(0,10.5em) minmax(0,1fr) 3.4em;gap:10px;align-items:center;margin-bottom:10px"><div><b style="font-weight:600">${r.n}</b><div class="note" style="margin:0">${r.tot.toFixed(1)}M / ${r.act.toFixed(1)}M</div></div><div style="background:var(--bg);height:22px;border-radius:4px"><div style="width:${((r.bpb-lo)/(hi-lo)*100).toFixed(1)}%;height:100%;background:${r.c};border-radius:4px"></div></div><b style="font-variant-numeric:tabular-nums;white-space:nowrap">${r.bpb.toFixed(3)}</b></div>`).join('')+`<p class="note">Axis starts at 1.0 bpb.</p>`;
+const M={transformer:[32,128,512,2048,4096],moe_transformer:[32,128,512,2048,4096],hybrid:[14.5,38.5,134.5,518.5,1030.5],moe_swa:[16,16,16,16,16],mamba:[8.6,8.6,8.6,8.6,8.6]};
+const MN={transformer:'Full attention (± MoE)',hybrid:'Hybrid',moe_swa:'Sliding window',mamba:'Mamba (± MoE)'};
+const MC={transformer:'var(--dense)',hybrid:'var(--hot)',moe_swa:'var(--mute)',mamba:'var(--ssm)'};
+const CT=[256,1024,4096,16384,32768];
+const mb=document.getElementById('mem');
+const drawM=()=>{const W=mb.clientWidth,H=mb.clientHeight,nar=W<480;const m={l:54,r:nar?96:132,t:14,b:36};const w=W-m.l-m.r,h=H-m.t-m.b;
+ const X=i=>m.l+i/(CT.length-1)*w,Y=v=>m.t+h-(Math.log10(v)-Math.log10(5))/(Math.log10(8000)-Math.log10(5))*h;
+ let o='';[10,100,1000].forEach(v=>{o+=`<line x1="${m.l}" x2="${m.l+w}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l-8}" y="${Y(v)+4}" text-anchor="end" font-size="13" fill="var(--mute)">${v>=1000?'1 GB':v+' MB'}</text>`});
+ CT.forEach((c,i)=>{if(nar&&i%2)return;o+=`<text x="${X(i)}" y="${H-12}" text-anchor="middle" font-size="13" fill="var(--mute)">${c>=1024?c/1024+'K':c}</text>`});
+ Object.keys(MN).forEach(k=>{const v=M[k];o+=`<polyline fill="none" stroke="${MC[k]}" stroke-width="3" points="${v.map((y,i)=>X(i)+','+Y(y)).join(' ')}"/>`;
+  const ly=Y(v[4])+(k==='moe_swa'?-6:k==='mamba'?12:4);o+=`<text x="${X(4)+8}" y="${ly}" font-size="13" font-weight="600" fill="var(--ink)">${nar?MN[k].split(' (')[0]:MN[k]}</text>`});
+ o+=`<text x="${X(4)}" y="${Y(4096)-10}" text-anchor="end" font-size="13" fill="var(--ink)">4 GB</text>`;
+ mb.innerHTML=`<svg width="${W}" height="${H}">${o}</svg>`};
+const ro2=new ResizeObserver(drawM);ro2.observe(mb);
+document.getElementById('tbl').innerHTML=`<tr style="text-align:left;border-bottom:1px solid var(--line)"><th style="padding:6px 4px">Model</th><th style="padding:6px 4px;text-align:right">Train tok/s</th><th style="padding:6px 4px;text-align:right">Cache @32K</th></tr>`+R.map(r=>{const mm={transformer:4096,moe_transformer:4096,hybrid:1030,moe_swa:16,mamba:8.6,moe_mamba:8.6}[r.k];return `<tr style="border-bottom:1px solid var(--line)"><td style="padding:6px 4px">${r.n}</td><td style="padding:6px 4px;text-align:right;font-variant-numeric:tabular-nums">${(r.tps/1000).toFixed(1)}K</td><td style="padding:6px 4px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap">${mm>=1000?(mm/1024).toFixed(1)+' GB':mm+' MB'}</td></tr>`}).join('');
+}
+</script>
