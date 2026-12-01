@@ -1,5 +1,7 @@
 # Transformer vs Mamba vs MoE: six architectures, one benchmark
 
+**📄 White paper:** [Beyond the Transformer: Mamba, MoE and Hybrids Head to Head](docs/whitepaper.md) ([PDF](docs/whitepaper.pdf))
+
 Six language-model architectures built from scratch in plain PyTorch (no custom CUDA kernels), trained on identical data with matched compute per token, then compared on quality, training speed and generation memory.
 
 | Name | Sequence mixer | Feed-forward | Real-world relatives |
