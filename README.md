@@ -62,3 +62,7 @@ On a CUDA GPU, also download `TinyStoriesV2-GPT4-train.txt` into `data/` and run
 - Dao & Gu, *Transformers are SSMs* (Mamba-2, 2024)
 - Pióro et al., *MoE-Mamba* (2024); Anthony et al., *BlackMamba* (2024)
 - Lieber et al., *Jamba: A Hybrid Transformer-Mamba Language Model* (2024)
+
+## License
+
+MIT, see [LICENSE](LICENSE). The TinyStories dataset is not included; it has its own licence (CDLA-Sharing-1.0).
