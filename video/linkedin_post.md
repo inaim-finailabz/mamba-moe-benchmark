@@ -32,6 +32,7 @@ What I take from it:
 
 Honest caveats: small models (6–8M active parameters), one seed, byte-level TinyStories. That's a demonstration, not a scaling law.
 
+Code (all six models, ~400 lines of PyTorch): https://github.com/inaim-finailabz/mamba-moe-benchmark
 Interactive write-up with diagrams: https://claude.ai/artifact/CMbXFiPuzUquQ4vo7Gaf52
 
 #MachineLearning #LLM #Mamba #MixtureOfExperts #AIResearch
