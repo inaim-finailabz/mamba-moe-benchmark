@@ -1,0 +1,99 @@
+"""Multi-query associative recall (MQAR): can the model look back exactly?
+
+Each sequence:  k1 v1 k2 v2 ... k32 v32 | random filler ... | q1 a1 q2 a2 ... q32 a32
+Keys and values are re-drawn for every sequence, so the only way to answer a query is
+to find its key earlier in the context and copy the value that followed it. The filler
+pushes the key/value pairs further back as the sequence length grows.
+
+Vocab (256): keys 0-99, values 100-199, filler 200-255. Loss and accuracy count only
+the answer positions.
+
+  python recall.py --arch hybrid --len 1024 --out results_recall
+"""
+import argparse, json, math, os, time
+import torch, torch.nn.functional as F
+from models import LM, Config, MoE
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--arch", required=True)
+ap.add_argument("--len", type=int, default=1024)
+ap.add_argument("--n_kv", type=int, default=32)
+ap.add_argument("--steps", type=int, default=2000)
+ap.add_argument("--batch", type=int, default=32)
+ap.add_argument("--accum", type=int, default=1)
+ap.add_argument("--wd", type=float, default=0.1)
+ap.add_argument("--lr", type=float, default=1e-3)
+ap.add_argument("--d", type=int, default=128)
+ap.add_argument("--n_layer", type=int, default=4)
+ap.add_argument("--seed", type=int, default=0)
+ap.add_argument("--out", default="results_recall")
+a = ap.parse_args()
+
+dev = os.environ.get("RECALL_DEVICE") or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+torch.manual_seed(a.seed)
+L, NKV, NK = a.len, a.n_kv, 100
+assert L >= 4 * NKV
+
+
+def batch(B, g=None):
+    keys = torch.rand(B, NK, device=dev, generator=g).argsort(1)[:, :NKV]       # distinct keys
+    vals = torch.randint(100, 200, (B, NKV), device=dev, generator=g)
+    x = torch.randint(200, 256, (B, L), device=dev, generator=g)                # filler
+    x[:, 0:2 * NKV:2], x[:, 1:2 * NKV:2] = keys, vals
+    order = torch.rand(B, NKV, device=dev, generator=g).argsort(1)               # queries in random order
+    q0 = L - 2 * NKV
+    x[:, q0::2] = keys.gather(1, order)
+    x[:, q0 + 1::2] = vals.gather(1, order)
+    inp, tgt = x[:, :-1], x[:, 1:]
+    mask = torch.zeros_like(tgt, dtype=torch.bool)
+    mask[:, q0::2] = True                                                        # predict a_i from q_i
+    return inp, tgt, mask
+
+
+cfg = Config(arch=a.arch, d=a.d, n_layer=a.n_layer, n_head=4, ctx=L)
+m = LM(cfg).to(dev)
+opt = torch.optim.AdamW(m.parameters(), lr=a.lr, weight_decay=a.wd, betas=(0.9, 0.95))
+amp = torch.autocast("cuda", dtype=torch.bfloat16) if dev == "cuda" else torch.autocast("cpu", enabled=False)
+
+
+def run(inp):
+    with amp:
+        out = m(inp)
+    aux = sum((b.ffn.aux for b in m.blocks if isinstance(b.ffn, MoE)), torch.zeros((), device=dev))
+    return out.float(), aux
+
+
+@torch.no_grad()
+def evaluate(n=8):
+    m.eval(); g = torch.Generator(device=dev).manual_seed(1234); hit = tot = 0
+    for _ in range(n):
+        for _ in range(a.accum):
+            inp, tgt, mask = batch(a.batch // a.accum, g)
+            logits, _ = run(inp)
+            hit += (logits.argmax(-1)[mask] == tgt[mask]).sum().item(); tot += mask.sum().item()
+    m.train(); return hit / tot
+
+
+curve, t0 = [], time.time()
+for step in range(a.steps):
+    lr = a.lr * min(1, (step + 1) / 100) * 0.5 * (1 + math.cos(math.pi * step / a.steps))
+    for gp in opt.param_groups: gp["lr"] = lr
+    opt.zero_grad(set_to_none=True)
+    for _ in range(a.accum):
+        inp, tgt, mask = batch(a.batch // a.accum)
+        logits, aux = run(inp)
+        loss = F.cross_entropy(logits[mask], tgt[mask]) + cfg.aux_coef * aux
+        (loss / a.accum).backward()
+    torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step()
+    if step % 250 == 0 or step == a.steps - 1:
+        acc = evaluate(2)
+        curve.append((step, loss.item(), acc))
+        print(f"{a.arch} L={L} step {step:5d} loss {loss.item():.3f} acc {acc:.3f}", flush=True)
+
+acc = evaluate()
+os.makedirs(a.out, exist_ok=True)
+res = dict(arch=a.arch, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, batch=a.batch, accum=a.accum,
+           window=(cfg.window or L // 4) if a.arch == "moe_swa" else None,
+           accuracy=acc, chance=1 / 100, train_time_s=time.time() - t0, curve=curve, device=dev)
+json.dump(res, open(f"{a.out}/{a.arch}_L{L}.json", "w"), indent=1)
+print(f"DONE {a.arch} L={L} recall accuracy {acc:.3f}  ({time.time() - t0:.0f}s)")
