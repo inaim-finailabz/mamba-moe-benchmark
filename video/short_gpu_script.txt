@@ -1,0 +1,17 @@
+I trained six AI architectures on one gaming GPU. The winner was not the Transformer.
+
+GPT, Claude and most chatbots are Transformers. They pay two costs. Memory grows with every word you give them.
+
+And every weight in the model runs for every single word.
+
+Mamba fixes the first cost. It squeezes the past into a fixed size state, so memory stays flat.
+
+Mixture of Experts fixes the second. A router sends each word to just two of eight experts.
+
+Combine them, and you get the design behind IBM Granite 4, A I 21 Jamba and NVIDIA Nemotron.
+
+Same compute per word. Hybrid (Jamba-style) came out best, about 6 percent lower loss than the Transformer.
+
+At sixty five thousand tokens, the Transformer's memory needs 12.0 gigabytes. Mamba needs 12.8 megabytes.
+
+And the winner kept a few attention layers, because Mamba alone is weaker at exact recall. The future is hybrid. Full code in the link.

@@ -29,7 +29,10 @@ R = {a: json.load(open(f"{RES}/{a}.json")) for a in
 NAMES = {"transformer": "Transformer", "mamba": "Mamba", "moe_transformer": "MoE Transformer",
          "moe_swa": "MoE + sliding window", "moe_mamba": "MoE-Mamba", "hybrid": "Hybrid (Jamba-style)"}
 dec = json.load(open(f"{RES}/decode.json"))
-ctx_pick = 32768
+ctx_pick = max(r["ctx"] for r in dec["rows"]["transformer"] if "cache_mb" in r)
+CTX_K = round(ctx_pick / 1000)  # 32768 -> 33? use the conventional 32K / 65K label instead
+CTX_K = {32768: 32, 65536: 65}.get(ctx_pick, CTX_K)
+CTX_WORDS = {32: "thirty two", 65: "sixty five"}.get(CTX_K, str(CTX_K))
 def mem_at(a):
     return next(r["cache_mb"] for r in dec["rows"][a] if r["ctx"] == ctx_pick)
 def fmt_mb(mb):
@@ -51,8 +54,10 @@ S = [
     ("Mixture of Experts fixes the second. A router sends each word to just two of eight experts.", "moe"),
     ("Combine them, and you get the design behind IBM Granite 4, A I 21 Jamba and NVIDIA Nemotron.", "combo"),
     (f"Same compute per word. {NAMES[best]} came out best, about {gain:.0f} percent lower loss than the Transformer.", "results"),
-    (f"At thirty two thousand tokens, the Transformer's memory needs {say_mb(mem_at('transformer'))}. Mamba needs {say_mb(mem_at('mamba'))}.", "memory"),
-    ("The catch: Mamba is weaker at exact recall. So the best models keep a few attention layers. Full code and results in the link.", "outro"),
+    (f"At {CTX_WORDS} thousand tokens, the Transformer's memory needs {say_mb(mem_at('transformer'))}. Mamba needs {say_mb(mem_at('mamba'))}.", "memory"),
+    (("The catch: Mamba is weaker at exact recall. So the best models keep a few attention layers. Full code and results in the link."
+      if best != "hybrid" else
+      "And the winner kept a few attention layers, because Mamba alone is weaker at exact recall. The future is hybrid. Full code in the link."), "outro"),
 ]
 
 KOKORO = os.environ.get("KOKORO_URL", "http://localhost:8880/v1/audio/speech")
@@ -200,7 +205,7 @@ def draw_scene(kind, p, t):
             if g > 0: rr(d, (120, y + 50, 120 + (W - 380) * (v - lo) / (hi - lo) * g, y + 96), 10, fill=col)
             if g > .8: d.text((W - 120, y + 73), f"{v:.3f}", font=F["b"], fill=INK, anchor="rm")
     elif kind == "memory":
-        ctext(d, 230, "Memory at 32K tokens", F["h2"]); ctext(d, 320, "lower = better", F["s"], MUTE)
+        ctext(d, 230, f"Memory at {CTX_K}K tokens", F["h2"]); ctext(d, 320, "lower = better", F["s"], MUTE)
         rows = [("transformer", DENSE), ("moe_swa", MUTE), ("hybrid", HOT), ("mamba", SKY)]
         top = max(mem_at(a) for a, _ in rows)
         for i, (a, col) in enumerate(rows):

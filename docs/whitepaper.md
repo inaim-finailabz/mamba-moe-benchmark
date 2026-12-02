@@ -141,6 +141,8 @@ We reran all six models at about 6× the active parameters (12 layers, d = 512, 
 - **Long-context generation is where the gap is largest.** At 65K tokens, Mamba's cache is about 960× smaller than the Transformer's (12.8 MB vs 12 GB), and each token generates 28× faster (3.6 vs 102 ms), because attention re-reads the whole cache for every token.
 - **The training-speed gap widened to 4×**, because the GPU's fused attention kernels pull further ahead of our plain-PyTorch scan.
 
+- **What this does not show.** Training used a 1,024-token context and short stories, so the hybrid's win is about quality at short range. At 65K tokens we measured memory and speed only, not whether each model still recalls the right detail. A long-context recall test is the next experiment.
+
 ## Reproduce it
 
 Everything is open source under MIT in this repository. The full laptop benchmark takes about 40 minutes on an Apple M1 Max.
