@@ -1,4 +1,4 @@
-DRAFT, for review.
+DRAFT, for review. Attach comparison_table.png.
 
 I trained 6 AI architectures head to head on one gaming GPU. A hybrid came first and the Transformer last, in all three seeds.
 
@@ -13,13 +13,14 @@ Two ideas attack them:
 I built all six from scratch in PyTorch and trained each on 100M bytes with identical data and steps and similar compute per token (38–45M active parameters), three seeds each:
 Transformer · Mamba · MoE Transformer · MoE + sliding-window attention · MoE-Mamba · a Jamba-style hybrid
 
-Results (validation bits per byte, lower is better):
-• Hybrid (Mamba + 3 of 12 attention layers + MoE): 0.610 ± 0.001
-• MoE-Mamba: 0.619 ± 0.001
-• Mamba: 0.627 ± 0.003
-• MoE Transformer: 0.637 ± 0.006
-• MoE + sliding window: 0.637 ± 0.001
-• Transformer: 0.651 ± 0.002
+Results: see the table (validation bits per byte, lower is better).
+1st  Hybrid (Mamba + 3 of 12 attention layers + MoE): 0.610
+2nd  MoE-Mamba: 0.619
+3rd  Mamba: 0.627
+Tied 4th  MoE Transformer and MoE + sliding window: 0.637
+6th  Transformer: 0.651
+
+What happened: my first run used one seed, and I found its weight initialisation could hurt attention. So I retrained all six with PyTorch's default and three seeds each. The hybrid stayed first and the Transformer last in every seed. Mamba moved up to third.
 
 Generating at 65K tokens of context:
 • Transformer: 12 GB of cache, 102 ms per token
