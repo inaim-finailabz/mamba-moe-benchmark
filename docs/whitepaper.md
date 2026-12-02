@@ -2,6 +2,8 @@
 
 A light white paper · December 1, 2026 · FinAI Labz · [PDF version](whitepaper.pdf)
 
+> **Correction, December 2, 2026.** An earlier version said the hybrid won at GPU scale. Its lead over MoE-Mamba (0.009 bits per byte, one seed) is within the noise we state below, so treat them as tied. A recall test in progress also showed that our weight initialisation can hurt attention: at 32 tokens a small Transformer scored 15% with it and 99% with PyTorch's default. The Transformer's ranking may be partly our setup. All six models are being retrained with the default initialisation and three seeds. The PDF predates this correction.
+
 ## Executive summary
 
 At equal compute per token, a Mixture-of-Experts Mamba model beat a standard Transformer by 17% on validation loss and needed about 475× less memory to generate at 32K tokens of context.
@@ -11,7 +13,7 @@ We built six language-model architectures from scratch in plain PyTorch and trai
 - **MoE helped both families.** Holding about 3× the weights at the same compute lowered loss for the Transformer (1.330 → 1.242 bits per byte) and for Mamba (1.139 → 1.101).
 - **Mamba-style layers won on quality and memory.** The three Mamba-based models took the top three places. Their generation state stays fixed at 8.6 MB however long the context grows.
 - **The cost is training speed.** Without fused GPU kernels, Mamba trained 2.6× slower than attention.
-- **Hybrids are the practical answer.** A few attention layers restore exact recall, which pure Mamba lacks. That is the design IBM, AI21 and NVIDIA now ship.
+- **Hybrids are a promising compromise.** Published work reports that a few attention layers help exact recall; we have not measured that here. IBM, AI21 and NVIDIA ship hybrid designs.
 
 For teams choosing an architecture, the gain is efficiency: cheaper long context and more capacity per FLOP. It is not, on its own, a smarter model.
 
@@ -94,11 +96,11 @@ Training speed runs the other way. Plain PyTorch attention uses fused kernels; o
 | Hybrid | 12.3K | 0.32× |
 | MoE-Mamba | 10.7K | 0.28× |
 
-With production kernels (the official Mamba CUDA scan, grouped-GEMM MoE), most of this gap closes.
+Production kernels (the official Mamba CUDA scan, grouped-GEMM MoE) should narrow this gap; we did not test them.
 
 ## What this means for teams choosing an architecture
 
-Pick the architecture by the cost that hurts you most, and expect a hybrid to be the answer for most production work.
+Pick the architecture by the cost that hurts you most. A hybrid is a reasonable candidate for production work.
 
 - **Long context or many concurrent users.** The KV cache is usually what limits serving, so SSM or hybrid layers pay off most here. A hybrid with attention in 1 of 4 layers cut cache memory 4× in our test, and production hybrids run 1 attention layer in 8 or 10.
 - **More knowledge on a fixed compute budget.** MoE is the proven lever. Budget for the memory to hold every expert, and for routing that has to stay balanced.
@@ -118,7 +120,7 @@ This is a controlled demonstration, not a scaling law; five things limit how far
 4. **No recall test.** Nothing here measures exact retrieval over long context, which is where attention is strongest and pure SSMs are weakest.
 5. **Unoptimised kernels.** Speeds compare plain PyTorch implementations. Fused CUDA kernels change the training-speed picture for Mamba and MoE, and laptop decode timings at this size are dominated by overhead, so only the memory figures are reliable.
 
-The GPU-scale run below addresses the first point.
+The GPU-scale run below only partly addresses the first point. A further limitation is initialisation: our scheme covers 2D weights, so MoE expert weights (3D) were initialised differently from dense layers.
 
 ## Update: results at GPU scale
 
@@ -135,13 +137,13 @@ We reran all six models at about 6× the active parameters (12 layers, d = 512, 
 
 *Source: [`results_gpu/`](../results_gpu/) · one seed per model.*
 
-- **The hybrid took first place.** With more data, a few attention layers (3 of 12) outperformed the pure SSM models. This matches the production designs.
-- **Gaps narrowed with scale.** The best model beat the Transformer by 6%, down from 17% at laptop scale. This is what the byte-level and small-scale caveats predicted.
-- **MoE still helped both families** at equal compute (Transformer 0.655 → 0.636, Mamba 0.637 → 0.622).
+- **The hybrid and MoE-Mamba are effectively tied** (0.613 vs 0.622, one seed), ahead of the rest.
+- **Gaps were smaller in this run.** The best model beat the Transformer by 6%, against 17% on the laptop. Model size, data and context all changed, so we cannot say which caused it.
+- **MoE models scored lower loss in both families** at matched compute (Transformer 0.655 → 0.636, Mamba 0.637 → 0.622). The initialisation difference above is a possible confound.
 - **Long-context generation is where the gap is largest.** At 65K tokens, Mamba's cache is about 960× smaller than the Transformer's (12.8 MB vs 12 GB), and each token generates 28× faster (3.6 vs 102 ms), because attention re-reads the whole cache for every token.
-- **The training-speed gap widened to 4×**, because the GPU's fused attention kernels pull further ahead of our plain-PyTorch scan.
+- **The training-speed gap was 4×**, up from 2.6×. We did not test why.
 
-- **What this does not show.** Training used a 1,024-token context and short stories, so the hybrid's win is about quality at short range. At 65K tokens we measured memory and speed only, not whether each model still recalls the right detail. A long-context recall test is the next experiment.
+- **What this does not show.** Training used a 1,024-token context and short stories, so these rankings are about quality at short range. At 65K tokens we measured memory and speed only, not whether each model still recalls the right detail. A long-context recall test is the next experiment.
 
 ## Reproduce it
 

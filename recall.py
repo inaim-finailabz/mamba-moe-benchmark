@@ -25,6 +25,7 @@ ap.add_argument("--wd", type=float, default=0.1)
 ap.add_argument("--lr", type=float, default=1e-3)
 ap.add_argument("--d", type=int, default=128)
 ap.add_argument("--n_layer", type=int, default=4)
+ap.add_argument("--init", default="repo", choices=["repo", "default"])  # default = PyTorch Linear init
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--out", default="results_recall")
 a = ap.parse_args()
@@ -44,7 +45,10 @@ def batch(B, g=None):
     q0 = L - 2 * NKV
     x[:, q0::2] = keys.gather(1, order)
     x[:, q0 + 1::2] = vals.gather(1, order)
-    inp, tgt = x[:, :-1], x[:, 1:]
+    inp, tgt = x[:, :-1].clone(), x[:, 1:]
+    # Hide the answers from the input. If they are visible, a model can cross off used values
+    # and score H_n/n (34% for n=8) without ever matching a key.
+    inp[:, q0 + 1::2] = torch.randint(200, 256, inp[:, q0 + 1::2].shape, device=dev, generator=g)
     mask = torch.zeros_like(tgt, dtype=torch.bool)
     mask[:, q0::2] = True                                                        # predict a_i from q_i
     return inp, tgt, mask
@@ -52,6 +56,9 @@ def batch(B, g=None):
 
 cfg = Config(arch=a.arch, d=a.d, n_layer=a.n_layer, n_head=4, ctx=L)
 m = LM(cfg).to(dev)
+if a.init == "default":
+    for mod in m.modules():
+        if isinstance(mod, torch.nn.Linear) and mod is not m.head: mod.reset_parameters()
 opt = torch.optim.AdamW(m.parameters(), lr=a.lr, weight_decay=a.wd, betas=(0.9, 0.95))
 amp = torch.autocast("cuda", dtype=torch.bfloat16) if dev == "cuda" else torch.autocast("cpu", enabled=False)
 
@@ -94,6 +101,6 @@ acc = evaluate()
 os.makedirs(a.out, exist_ok=True)
 res = dict(arch=a.arch, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, batch=a.batch, accum=a.accum,
            window=(cfg.window or L // 4) if a.arch == "moe_swa" else None,
-           accuracy=acc, chance=1 / 100, train_time_s=time.time() - t0, curve=curve, device=dev)
+           accuracy=acc, bag_baseline=1 / NKV, train_time_s=time.time() - t0, curve=curve, device=dev)
 json.dump(res, open(f"{a.out}/{a.arch}_L{L}.json", "w"), indent=1)
 print(f"DONE {a.arch} L={L} recall accuracy {acc:.3f}  ({time.time() - t0:.0f}s)")

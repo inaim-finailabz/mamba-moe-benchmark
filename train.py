@@ -11,6 +11,7 @@ p.add_argument("--tokens", type=float, default=6e6)
 p.add_argument("--batch", type=int, default=16)
 p.add_argument("--lr", type=float, default=2e-3)
 p.add_argument("--seed", type=int, default=0)
+p.add_argument("--init", default="repo", choices=["repo", "default"], help="default = PyTorch init for Linear layers")
 p.add_argument("--data", default="data/tinystories_valid.txt", help="training text; if --val is given this whole file is train")
 p.add_argument("--val", default=None)
 p.add_argument("--out", default="results")
@@ -38,6 +39,9 @@ def batch(src, B, T):
     return x[:, :-1], x[:, 1:]
 
 model = LM(cfg).to(dev)
+if a.init == "default":
+    for mod in model.modules():
+        if isinstance(mod, torch.nn.Linear) and mod is not model.head: mod.reset_parameters()
 total, active = model.param_counts()
 decay = [p for n, p in model.named_parameters() if p.dim() >= 2]
 no_decay = [p for n, p in model.named_parameters() if p.dim() < 2]
@@ -104,7 +108,7 @@ for _ in range(300):
         logits = model.step(torch.tensor([[nxt]], device=dev), cache)
 
 os.makedirs(a.out, exist_ok=True)
-res = dict(arch=a.arch, size=a.size, d=cfg.d, n_layer=cfg.n_layer, ctx=cfg.ctx, batch=a.batch, lr=a.lr,
+res = dict(arch=a.arch, size=a.size, d=cfg.d, n_layer=cfg.n_layer, ctx=cfg.ctx, batch=a.batch, lr=a.lr, seed=a.seed, init=a.init,
            peak_mem_gb=(torch.cuda.max_memory_allocated() / 2**30 if dev == "cuda" else None), params_total=total, params_active=active, steps=steps,
            tokens=steps * a.batch * cfg.ctx, train_time_s=t_train, tok_per_s=steps * a.batch * cfg.ctx / t_train,
            val_bpb=val_bpb, curve=curve, expert_load=loads, sample=out.decode("utf-8", "replace"), device=dev)

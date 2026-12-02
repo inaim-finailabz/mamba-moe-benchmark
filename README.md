@@ -49,7 +49,9 @@ Same six models at 12 layers, d = 512, training context 1,024, 100M bytes of Tin
 
 Decode is batch 4, fp32 cache. Raw numbers, loss curves, expert load and samples are in [`results_gpu/`](results_gpu/).
 
-**What changed with scale.** The hybrid moved to first place: with more data, its 3 attention layers out of 12 earn their keep. All the gaps narrowed: the best model beats the Transformer by 6% here, against 17% at laptop scale. MoE again helped both families. At 65K tokens of context, Mamba's cache is about 960× smaller than the Transformer's, and it generates each token 28× faster, because attention has to re-read the whole cache for every new token. The training-speed gap widened to 4×: cuDNN/flash attention kernels scale better on a GPU than our plain-PyTorch SSD scan does.
+**Reading these results.** The hybrid and MoE-Mamba are effectively tied (0.009 apart, one seed). The best model beats the Transformer by 6%, against 17% on the laptop. At 65K tokens Mamba's cache is about 960× smaller than the Transformer's and each token generates 28× faster. Mamba trains 4× slower here; we did not test why.
+
+> **Under review (December 2, 2026).** The repo's initialisation can hurt attention: in a 32-token recall test a small Transformer scored 15% with it and 99% with PyTorch's default. It also skips the 3D MoE expert weights, so dense and MoE models are initialised differently. Rankings may change; `run_gpu_init.sh` is retraining all six models with three seeds.
 
 ## Run it
 

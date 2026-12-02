@@ -1,4 +1,6 @@
-I trained 6 AI architectures head to head on one gaming GPU. A hybrid won, and the Transformer came last.
+DRAFT, ON HOLD until the retrain with default initialisation finishes.
+
+I trained 6 AI architectures head to head on one gaming GPU. Two Mamba-based models tied for best.
 
 Every Transformer (GPT, Claude, Llama) pays two costs:
 1. Memory grows with every token of context (the KV cache).
@@ -26,11 +28,11 @@ Generating at 65K tokens of context:
 
 What I take from it:
 1. MoE helped both families at the same compute.
-2. A few attention layers on top of Mamba gave the best quality. On a smaller laptop run, pure MoE-Mamba had won; with 16× more data, the hybrid overtook it.
-3. The price is training speed: my pure-PyTorch Mamba trained 4× slower than the Transformer with fused attention kernels. Production kernels close most of that gap.
-4. This is the design IBM Granite 4.0, AI21 Jamba and NVIDIA Nemotron ship. The future looks hybrid, not post-Transformer.
+2. The hybrid and MoE-Mamba are tied on quality: 0.009 apart on one seed is within noise.
+3. The price is training speed: my pure-PyTorch Mamba trained 4× slower than the Transformer. I haven't tested production kernels.
+4. IBM Granite 4.0, AI21 Jamba and NVIDIA Nemotron ship hybrid designs.
 
-Honest caveats: one seed, byte-level TinyStories, a 1K-token training context. Long context was measured for memory and speed only, not for recall quality. That's a demonstration, not a scaling law.
+Honest caveats: my weight initialisation may have hurt the Transformer (retraining now), one seed, byte-level TinyStories, a 1K-token training context. Long context was measured for memory and speed only, not for recall quality. That's a demonstration, not a scaling law.
 
 Code and results (open source, MIT): https://github.com/inaim-finailabz/mamba-moe-benchmark
 White paper: https://finailabz.com/research/mamba-moe-hybrids
