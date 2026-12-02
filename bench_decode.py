@@ -21,7 +21,14 @@ for arch in a.archs.split(","):
     m = LM(Config(arch=arch, **SIZES[a.size])).to(dev).eval()
     rows = []
     for t in CTX:
-        cache = m.init_cache(B, t + N + 8, dev)
+        try:
+            cache = m.init_cache(B, t + N + 8, dev)
+        except torch.OutOfMemoryError:
+            cache = None
+            if dev == "cuda": torch.cuda.empty_cache()
+            rows.append({"ctx": t, "oom": True})
+            print(arch, rows[-1], flush=True)
+            continue
         for c in cache:
             if "t" in c: c["t"] = t
         tok = torch.zeros(B, 1, dtype=torch.long, device=dev)
@@ -37,5 +44,8 @@ for arch in a.archs.split(","):
                 mem += sum(v.numel() * 4 for v in c.values() if torch.is_tensor(v))
         rows.append({"ctx": t, "ms_per_token": ms, "tok_per_s": B / ms * 1e3, "cache_mb": mem / 2**20})
         print(arch, rows[-1], flush=True)
+        del cache
+        if dev == "cuda": torch.cuda.empty_cache()
+    del m
     out[arch] = rows
 json.dump({"batch": B, "size": a.size, "device": dev, "rows": out}, open(f"{a.out}/decode.json", "w"), indent=1)

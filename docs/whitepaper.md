@@ -118,7 +118,28 @@ This is a controlled demonstration, not a scaling law; five things limit how far
 4. **No recall test.** Nothing here measures exact retrieval over long context, which is where attention is strongest and pure SSMs are weakest.
 5. **Unoptimised kernels.** Speeds compare plain PyTorch implementations. Fused CUDA kernels change the training-speed picture for Mamba and MoE, and laptop decode timings at this size are dominated by overhead, so only the memory figures are reliable.
 
-The GPU-scale run (6× the active parameters, 16× the data, a 1,024-token training context) addresses the first point.
+The GPU-scale run below addresses the first point.
+
+## Update: results at GPU scale
+
+We reran all six models at about 6× the active parameters (12 layers, d = 512, 38–45M active), with 16× the data (100M bytes) and a 1,024-token training context, on one RTX 4070 Ti SUPER (16 GB).
+
+| Model | Val bits per byte ↓ | Train tokens/s | Cache at 65K tokens (batch 4) | Decode ms/token at 65K |
+| --- | --- | --- | --- | --- |
+| Hybrid | **0.613** | 32.8K | 3.0 GB | 27.8 |
+| MoE-Mamba | 0.622 | 27.7K | **12.8 MB** | 6.9 |
+| MoE Transformer | 0.636 | 72.9K | 12.0 GB | 102.8 |
+| Mamba | 0.637 | 33.5K | **12.8 MB** | **3.6** |
+| MoE + sliding window | 0.641 | 66.6K | 48 MB | 7.6 |
+| Transformer | 0.655 | **133.4K** | 12.0 GB | 101.6 |
+
+*Source: [`results_gpu/`](../results_gpu/) · one seed per model.*
+
+- **The hybrid took first place.** With more data, a few attention layers (3 of 12) outperformed the pure SSM models. This matches the production designs.
+- **Gaps narrowed with scale.** The best model beat the Transformer by 6%, down from 17% at laptop scale. This is what the byte-level and small-scale caveats predicted.
+- **MoE still helped both families** at equal compute (Transformer 0.655 → 0.636, Mamba 0.637 → 0.622).
+- **Long-context generation is where the gap is largest.** At 65K tokens, Mamba's cache is about 960× smaller than the Transformer's (12.8 MB vs 12 GB), and each token generates 28× faster (3.6 vs 102 ms), because attention re-reads the whole cache for every token.
+- **The training-speed gap widened to 4×**, because the GPU's fused attention kernels pull further ahead of our plain-PyTorch scan.
 
 ## Reproduce it
 

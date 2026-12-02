@@ -34,7 +34,22 @@ Cache is for a batch of 8 sequences, fp32. Raw numbers, loss curves, expert load
 
 **Caveats.** Small models, one seed, a tiny dataset. Byte-level modelling is known to favour SSMs, and nothing here tests exact recall over long context, which is where attention is strongest. Treat this as a demonstration, not a scaling result.
 
-A larger run (12 layers, d = 512, about 40M active parameters, 100M bytes, context to 65K) is set up in `run_gpu.sh` for a 16 GB CUDA GPU.
+## Results (RTX 4070 Ti SUPER 16 GB, GPU scale)
+
+Same six models at 12 layers, d = 512, training context 1,024, 100M bytes of TinyStories each (4,069 steps of 24 × 1,024), bf16. About 38–45M active parameters each. Run with `./run_gpu.sh`.
+
+| Model | Total / active params | Val bits per byte ↓ | Train tokens/s | Cache at 65K tokens | Decode ms/token at 65K |
+|---|---|---|---|---|---|
+| Hybrid | 119M / 43M | **0.613** | 32.8K | 3.0 GB | 27.8 |
+| MoE-Mamba | 121M / 45M | 0.622 | 27.7K | **12.8 MB** | 6.9 |
+| MoE Transformer | 113M / 38M | 0.636 | 72.9K | 12.0 GB | 102.8 |
+| Mamba | 45M / 45M | 0.637 | 33.5K | **12.8 MB** | **3.6** |
+| MoE + sliding window | 113M / 38M | 0.641 | 66.6K | 48 MB | 7.6 |
+| Transformer | 38M / 38M | 0.655 | **133.4K** | 12.0 GB | 101.6 |
+
+Decode is batch 4, fp32 cache. Raw numbers, loss curves, expert load and samples are in [`results_gpu/`](results_gpu/).
+
+**What changed with scale.** The hybrid moved to first place: with more data, its 3 attention layers out of 12 earn their keep. All the gaps narrowed: the best model beats the Transformer by 6% here, against 17% at laptop scale. MoE again helped both families. At 65K tokens of context, Mamba's cache is about 960× smaller than the Transformer's, and it generates each token 28× faster, because attention has to re-read the whole cache for every new token. The training-speed gap widened to 4×: cuDNN/flash attention kernels scale better on a GPU than our plain-PyTorch SSD scan does.
 
 ## Run it
 
