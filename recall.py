@@ -27,6 +27,7 @@ ap.add_argument("--d", type=int, default=128)
 ap.add_argument("--n_layer", type=int, default=4)
 ap.add_argument("--curriculum", action="store_true")  # no filler for 20% of steps, then grow to full length by 70%
 ap.add_argument("--init", default="repo", choices=["repo", "default"])  # default = PyTorch Linear init
+ap.add_argument("--eval_lens", default="", help="extra test lengths, e.g. 4096 for a model trained at 1024")
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--out", default="results_recall")
 a = ap.parse_args()
@@ -72,18 +73,21 @@ def run(inp):
 
 
 @torch.no_grad()
-def evaluate(n=8):
+def evaluate(n=8, L=L):
     m.eval(); g = torch.Generator(device=dev).manual_seed(1234); hit = tot = 0
     for _ in range(n):
         for _ in range(a.accum):
-            inp, tgt, mask = batch(a.batch // a.accum, g)
+            inp, tgt, mask = batch(a.batch // a.accum, g, L)
             logits, _ = run(inp)
             hit += (logits.argmax(-1)[mask] == tgt[mask]).sum().item(); tot += mask.sum().item()
     m.train(); return hit / tot
 
 
 curve, t0 = [], time.time()
+step_t = 0.0
 for step in range(a.steps):
+    if dev == "cuda" and (step < 60): torch.cuda.synchronize()
+    ts = time.time()
     lr = a.lr * min(1, (step + 1) / 100) * 0.5 * (1 + math.cos(math.pi * step / a.steps))
     for gp in opt.param_groups: gp["lr"] = lr
     cur = L
@@ -97,15 +101,21 @@ for step in range(a.steps):
         loss = F.cross_entropy(logits[mask], tgt[mask]) + cfg.aux_coef * aux
         (loss / a.accum).backward()
     torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0); opt.step()
+    if dev == "cuda" and step < 60: torch.cuda.synchronize()
+    if 10 <= step < 60: step_t += (time.time() - ts) / 50
     if step % 250 == 0 or step == a.steps - 1:
         acc = evaluate(2)
         curve.append((step, loss.item(), acc))
         print(f"{a.arch} L={L} step {step:5d} loss {loss.item():.3f} acc {acc:.3f}", flush=True)
 
 acc = evaluate()
+peak = torch.cuda.max_memory_allocated() / 2**30 if dev == "cuda" else None
+acc_by_len = {str(L): acc}
+for l in [int(v) for v in a.eval_lens.split(",") if v]:
+    acc_by_len[str(l)] = evaluate(L=l)
 os.makedirs(a.out, exist_ok=True)
 res = dict(arch=a.arch, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, seed=a.seed, init=a.init, curriculum=a.curriculum, batch=a.batch, accum=a.accum,
            window=(cfg.window or L // 4) if a.arch == "moe_swa" else None,
-           accuracy=acc, bag_baseline=1 / NKV, train_time_s=time.time() - t0, curve=curve, device=dev)
+           accuracy=acc, acc_by_len=acc_by_len, step_time_s=step_t, peak_gb=peak, bag_baseline=1 / NKV, train_time_s=time.time() - t0, curve=curve, device=dev)
 json.dump(res, open(f"{a.out}/{a.arch}_L{L}.json", "w"), indent=1)
 print(f"DONE {a.arch} L={L} recall accuracy {acc:.3f}  ({time.time() - t0:.0f}s)")
