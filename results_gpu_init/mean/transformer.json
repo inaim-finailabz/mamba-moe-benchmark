@@ -1,0 +1,14 @@
+{
+ "arch": "transformer",
+ "val_bpb": 0.6514485858569128,
+ "val_bpb_sd": 0.0016605052373925417,
+ "val_bpb_seeds": [
+  0.6500205848847266,
+  0.6510544854626775,
+  0.6532706872233343
+ ],
+ "params_active": 37892608,
+ "params_total": 37892608,
+ "device": "cuda",
+ "note": "mean of seeds 0-2, default init"
+}

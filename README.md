@@ -36,22 +36,22 @@ Cache is for a batch of 8 sequences, fp32. Raw numbers, loss curves, expert load
 
 ## Results (RTX 4070 Ti SUPER 16 GB, GPU scale)
 
-Same six models at 12 layers, d = 512, training context 1,024, 100M bytes of TinyStories each (4,069 steps of 24 × 1,024), bf16. About 38–45M active parameters each. Run with `./run_gpu.sh`.
+Same six models at 12 layers, d = 512, training context 1,024, 100M bytes of TinyStories each (4,069 steps of 24 × 1,024), bf16. About 38–45M active parameters each. Quality is mean ± standard deviation over three seeds with PyTorch's default initialisation (`./run_gpu_init.sh`); speed and memory are from `./run_gpu.sh`.
 
 | Model | Total / active params | Val bits per byte ↓ | Train tokens/s | Cache at 65K tokens | Decode ms/token at 65K |
 |---|---|---|---|---|---|
-| Hybrid | 119M / 43M | **0.613** | 32.8K | 3.0 GB | 27.8 |
-| MoE-Mamba | 121M / 45M | 0.622 | 27.7K | **12.8 MB** | 6.9 |
-| MoE Transformer | 113M / 38M | 0.636 | 72.9K | 12.0 GB | 102.8 |
-| Mamba | 45M / 45M | 0.637 | 33.5K | **12.8 MB** | **3.6** |
-| MoE + sliding window | 113M / 38M | 0.641 | 66.6K | 48 MB | 7.6 |
-| Transformer | 38M / 38M | 0.655 | **133.4K** | 12.0 GB | 101.6 |
+| Hybrid | 119M / 43M | **0.610 ± 0.001** | 32.8K | 3.0 GB | 27.8 |
+| MoE-Mamba | 121M / 45M | 0.619 ± 0.001 | 27.7K | **12.8 MB** | 6.9 |
+| Mamba | 45M / 45M | 0.627 ± 0.003 | 33.5K | **12.8 MB** | **3.6** |
+| MoE Transformer | 113M / 38M | 0.637 ± 0.006 | 72.9K | 12.0 GB | 102.8 |
+| MoE + sliding window | 113M / 38M | 0.637 ± 0.001 | 66.6K | 48 MB | 7.6 |
+| Transformer | 38M / 38M | 0.651 ± 0.002 | **133.4K** | 12.0 GB | 101.6 |
 
-Decode is batch 4, fp32 cache. Raw numbers, loss curves, expert load and samples are in [`results_gpu/`](results_gpu/).
+Decode is batch 4, fp32 cache. Raw numbers: [`results_gpu_init/`](results_gpu_init/) (quality), [`results_gpu/`](results_gpu/) (decode, and the superseded single-seed run).
 
-**Reading these results.** The hybrid and MoE-Mamba are effectively tied (0.009 apart, one seed). The best model beats the Transformer by 6%, against 17% on the laptop. At 65K tokens Mamba's cache is about 960× smaller than the Transformer's and each token generates 28× faster. Mamba trains 4× slower here; we did not test why.
+**Reading these results.** The hybrid is first and the Transformer last in all three seeds (6.3% apart; 17% between best and worst on the laptop). MoE Transformer and sliding window are tied. One dataset, size and learning rate. At 65K tokens Mamba's cache is about 960× smaller than the Transformer's and each token generates 28× faster. Mamba trains 4× slower here; we did not test why.
 
-> **Under review (December 2, 2026).** The repo's initialisation can hurt attention: in a 32-token recall test a small Transformer scored 15% with it and 99% with PyTorch's default. It also skips the 3D MoE expert weights, so dense and MoE models are initialised differently. Rankings may change; `run_gpu_init.sh` is retraining all six models with three seeds.
+> **Initialisation.** The first run used a custom init with which a small Transformer failed a 32-token recall task (15% vs 99% with the default, one seed). The laptop results above still use it. Exact recall at longer lengths is not yet measured: `recall.py` is work in progress.
 
 ## Run it
 

@@ -25,6 +25,7 @@ ap.add_argument("--wd", type=float, default=0.1)
 ap.add_argument("--lr", type=float, default=1e-3)
 ap.add_argument("--d", type=int, default=128)
 ap.add_argument("--n_layer", type=int, default=4)
+ap.add_argument("--curriculum", action="store_true")  # no filler for 20% of steps, then grow to full length by 70%
 ap.add_argument("--init", default="repo", choices=["repo", "default"])  # default = PyTorch Linear init
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--out", default="results_recall")
@@ -36,7 +37,7 @@ L, NKV, NK = a.len, a.n_kv, 100
 assert L >= 4 * NKV
 
 
-def batch(B, g=None):
+def batch(B, g=None, L=L):
     keys = torch.rand(B, NK, device=dev, generator=g).argsort(1)[:, :NKV]       # distinct keys
     vals = torch.randint(100, 200, (B, NKV), device=dev, generator=g)
     x = torch.randint(200, 256, (B, L), device=dev, generator=g)                # filler
@@ -85,9 +86,13 @@ curve, t0 = [], time.time()
 for step in range(a.steps):
     lr = a.lr * min(1, (step + 1) / 100) * 0.5 * (1 + math.cos(math.pi * step / a.steps))
     for gp in opt.param_groups: gp["lr"] = lr
+    cur = L
+    if a.curriculum:  # sample a length between "no filler" and a limit that grows to L
+        lim = 4 * NKV + int((L - 4 * NKV) * min(1, max(0, (step / a.steps - 0.2) / 0.5)))
+        cur = 2 * int(torch.randint(2 * NKV, lim // 2 + 1, (1,)))
     opt.zero_grad(set_to_none=True)
     for _ in range(a.accum):
-        inp, tgt, mask = batch(a.batch // a.accum)
+        inp, tgt, mask = batch(a.batch // a.accum, L=cur)
         logits, aux = run(inp)
         loss = F.cross_entropy(logits[mask], tgt[mask]) + cfg.aux_coef * aux
         (loss / a.accum).backward()
@@ -99,7 +104,7 @@ for step in range(a.steps):
 
 acc = evaluate()
 os.makedirs(a.out, exist_ok=True)
-res = dict(arch=a.arch, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, batch=a.batch, accum=a.accum,
+res = dict(arch=a.arch, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, seed=a.seed, init=a.init, curriculum=a.curriculum, batch=a.batch, accum=a.accum,
            window=(cfg.window or L // 4) if a.arch == "moe_swa" else None,
            accuracy=acc, bag_baseline=1 / NKV, train_time_s=time.time() - t0, curve=curve, device=dev)
 json.dump(res, open(f"{a.out}/{a.arch}_L{L}.json", "w"), indent=1)

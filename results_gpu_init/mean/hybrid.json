@@ -1,0 +1,14 @@
+{
+ "arch": "hybrid",
+ "val_bpb": 0.6101307095657269,
+ "val_bpb_sd": 0.0008608589127999791,
+ "val_bpb_seeds": [
+  0.6106641137573778,
+  0.6091375860742955,
+  0.6105904288655073
+ ],
+ "params_active": 43459552,
+ "params_total": 118957024,
+ "device": "cuda",
+ "note": "mean of seeds 0-2, default init"
+}

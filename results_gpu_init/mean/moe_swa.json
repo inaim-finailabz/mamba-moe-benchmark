@@ -1,0 +1,14 @@
+{
+ "arch": "moe_swa",
+ "val_bpb": 0.6372380872229629,
+ "val_bpb_sd": 0.0010532378004855093,
+ "val_bpb_seeds": [
+  0.6360694145904465,
+  0.6375309392808521,
+  0.6381139077975901
+ ],
+ "params_active": 37941760,
+ "params_total": 113439232,
+ "device": "cuda",
+ "note": "mean of seeds 0-2, default init"
+}

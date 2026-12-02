@@ -10,8 +10,8 @@ Mixture of Experts fixes the second. A router sends each word to just two of eig
 
 Combine them, and you get the design behind IBM Granite 4, A I 21 Jamba and NVIDIA Nemotron.
 
-Same compute per word. Hybrid (Jamba-style) came out best, about 6 percent lower loss than the Transformer.
+Similar compute per word. Hybrid (Jamba-style) came out best, about 6 percent lower loss than the Transformer.
 
 At sixty five thousand tokens, the Transformer's memory needs 12.0 gigabytes. Mamba needs 12.8 megabytes.
 
-And the winner kept a few attention layers, because Mamba alone is weaker at exact recall. The future is hybrid. Full code in the link.
+One caution. These are small models, and I have not tested exact recall over long context yet. That's next. Full code in the link.

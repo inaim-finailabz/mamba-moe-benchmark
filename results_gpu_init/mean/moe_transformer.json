@@ -1,0 +1,14 @@
+{
+ "arch": "moe_transformer",
+ "val_bpb": 0.6367845911870634,
+ "val_bpb_sd": 0.006396009341469771,
+ "val_bpb_seeds": [
+  0.6403185716721572,
+  0.6294013591455552,
+  0.6406338427434779
+ ],
+ "params_active": 37941760,
+ "params_total": 113439232,
+ "device": "cuda",
+ "note": "mean of seeds 0-2, default init"
+}

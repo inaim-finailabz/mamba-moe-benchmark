@@ -1,0 +1,14 @@
+{
+ "arch": "mamba",
+ "val_bpb": 0.6265519226388794,
+ "val_bpb_sd": 0.0027554415700380267,
+ "val_bpb_seeds": [
+  0.6294814493162788,
+  0.626162270145952,
+  0.6240120484544073
+ ],
+ "params_active": 45249664,
+ "params_total": 45249664,
+ "device": "cuda",
+ "note": "mean of seeds 0-2, default init"
+}

@@ -53,11 +53,11 @@ S = [
     ("Mamba fixes the first cost. It squeezes the past into a fixed size state, so memory stays flat.", "mamba"),
     ("Mixture of Experts fixes the second. A router sends each word to just two of eight experts.", "moe"),
     ("Combine them, and you get the design behind IBM Granite 4, A I 21 Jamba and NVIDIA Nemotron.", "combo"),
-    (f"Same compute per word. {NAMES[best]} came out best, about {gain:.0f} percent lower loss than the Transformer.", "results"),
+    (f"Similar compute per word. {NAMES[best]} came out best, about {gain:.0f} percent lower loss than the Transformer.", "results"),
     (f"At {CTX_WORDS} thousand tokens, the Transformer's memory needs {say_mb(mem_at('transformer'))}. Mamba needs {say_mb(mem_at('mamba'))}.", "memory"),
     (("The catch: Mamba is weaker at exact recall. So the best models keep a few attention layers. Full code and results in the link."
       if best != "hybrid" else
-      "And the winner kept a few attention layers, because Mamba alone is weaker at exact recall. The future is hybrid. Full code in the link."), "outro"),
+      "One caution. These are small models, and I have not tested exact recall over long context yet. That's next. Full code in the link."), "outro"),
 ]
 
 KOKORO = os.environ.get("KOKORO_URL", "http://localhost:8880/v1/audio/speech")
@@ -194,7 +194,7 @@ def draw_scene(kind, p, t):
         for j, nm in enumerate(["IBM Granite 4.0", "AI21 Jamba", "NVIDIA Nemotron", "Qwen3-Next"]):
             if p > 0.35 + j * 0.12: ctext(d, 1270 + j * 66, nm, F["b"], INK)
     elif kind == "results":
-        ctext(d, 230, "Results", F["h1"]); ctext(d, 330, "lower = better (bits per byte)", F["s"], MUTE)
+        ctext(d, 230, "Results", F["h1"]); ctext(d, 330, "bits per byte, lower = better; bars not from zero", F["s"], MUTE)
         order = sorted(R, key=lambda a: R[a]["val_bpb"])
         lo = min(R[a]["val_bpb"] for a in R) * 0.85; hi = max(R[a]["val_bpb"] for a in R) * 1.02
         for i, a in enumerate(order):
@@ -216,13 +216,13 @@ def draw_scene(kind, p, t):
             if g > .6: d.text((W - 120, y), fmt_mb(m), font=F["b"], fill=HOT if a == "mamba" else INK, anchor="ra")
         ctext(d, 1400, f"{mem_at('transformer')/mem_at('mamba'):.0f}× less memory", F["h2"], HOT)
     elif kind == "outro":
-        ctext(d, 330, "The catch", F["h1"])
-        for j, s in enumerate(wrap("Mamba compresses the past, so exact recall is weaker.", F["b"], W - 200)):
-            ctext(d, 480 + j * 66, s, F["b"], MUTE)
+        ctext(d, 330, "Not tested yet", F["h1"])
+        for j, t in enumerate(wrap("Exact recall over long context. That is the next experiment.", F["b"], W - 200)):
+            ctext(d, 480 + j * 66, t, F["b"], MUTE)
         rr(d, (140, 720, W - 140, 1120), 30, outline=HOT, width=5)
-        ctext(d, 800, "The answer:", F["b"], HOT)
-        for j, s in enumerate(["mostly Mamba", "+ a few attention layers", "+ MoE everywhere"]):
-            ctext(d, 890 + j * 70, s, F["h2"] if j == 0 else F["b"])
+        ctext(d, 800, "Best so far:", F["b"], HOT)
+        for j, t in enumerate(["mostly Mamba", "+ a few attention layers", "+ MoE everywhere"] if best == "hybrid" else [NAMES[best]]):
+            ctext(d, 890 + j * 70, t, F["h2"] if j == 0 else F["b"])
         ctext(d, 1250, "Code + full results: link", F["b"], SKY)
     return im, d
 

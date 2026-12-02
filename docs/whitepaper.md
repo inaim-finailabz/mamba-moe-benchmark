@@ -2,13 +2,13 @@
 
 A light white paper · December 1, 2026 · FinAI Labz · [PDF version](whitepaper.pdf)
 
-> **Correction, December 2, 2026.** An earlier version said the hybrid won at GPU scale. Its lead over MoE-Mamba (0.009 bits per byte, one seed) is within the noise we state below, so treat them as tied. A recall test in progress also showed that our weight initialisation can hurt attention: at 32 tokens a small Transformer scored 15% with it and 99% with PyTorch's default. The Transformer's ranking may be partly our setup. All six models are being retrained with the default initialisation and three seeds. The PDF predates this correction.
+> **Update, December 2, 2026.** The GPU-scale results now use PyTorch's default initialisation and three seeds per model. The first single-seed run used an initialisation with which a small Transformer failed a 32-token recall task that it solved with the default (one seed). After retraining, the hybrid is first and the Transformer last in all three seeds. The laptop results below still use the old initialisation and one seed.
 
 ## Executive summary
 
-At equal compute per token, a Mixture-of-Experts Mamba model beat a standard Transformer by 17% on validation loss and needed about 475× less memory to generate at 32K tokens of context.
+At GPU scale, a hybrid of Mamba, a few attention layers and MoE had 6.3% lower validation loss than a standard Transformer, first in all three seeds. In a smaller single-seed laptop run, MoE-Mamba had 17% lower loss. Mamba needed about 475× less memory to generate at 32K tokens on the laptop model, and 960× less at 65K on the larger one. The bullets below describe the laptop run.
 
-We built six language-model architectures from scratch in plain PyTorch and trained them on identical data, steps and active compute: a Transformer, Mamba-2, an MoE Transformer, MoE with sliding-window attention, MoE-Mamba, and a Jamba-style hybrid.
+We built six language-model architectures from scratch in plain PyTorch and trained them on identical data and steps, with similar active compute: a Transformer, Mamba-2, an MoE Transformer, MoE with sliding-window attention, MoE-Mamba, and a Jamba-style hybrid.
 
 - **MoE helped both families.** Holding about 3× the weights at the same compute lowered loss for the Transformer (1.330 → 1.242 bits per byte) and for Mamba (1.139 → 1.101).
 - **Mamba-style layers won on quality and memory.** The three Mamba-based models took the top three places. Their generation state stays fixed at 8.6 MB however long the context grows.
@@ -115,12 +115,12 @@ The gains are in cost and scale, not raw intelligence. Quality at the frontier s
 This is a controlled demonstration, not a scaling law; five things limit how far the numbers travel.
 
 1. **Scale.** 6–8M active parameters and 6M bytes is about 30 seconds of a modern GPU's work. Rankings can change by orders of magnitude more compute.
-2. **One seed.** Gaps under about 0.01 bits per byte (MoE-Mamba vs Hybrid, MoE Transformer vs sliding window) are within likely run-to-run noise.
+2. **One seed (laptop run).** Gaps under about 0.01 bits per byte (MoE-Mamba vs Hybrid, MoE Transformer vs sliding window) are within likely run-to-run noise.
 3. **Byte-level data favours SSMs.** Mamba is known to do well on raw bytes. With a subword tokenizer the Transformer's gap would probably narrow.
 4. **No recall test.** Nothing here measures exact retrieval over long context, which is where attention is strongest and pure SSMs are weakest.
 5. **Unoptimised kernels.** Speeds compare plain PyTorch implementations. Fused CUDA kernels change the training-speed picture for Mamba and MoE, and laptop decode timings at this size are dominated by overhead, so only the memory figures are reliable.
 
-The GPU-scale run below only partly addresses the first point. A further limitation is initialisation: our scheme covers 2D weights, so MoE expert weights (3D) were initialised differently from dense layers.
+The GPU-scale run below addresses scale and seeds only in part: it is one dataset, one model size and one learning rate, with three seeds. MoE expert weights use their own initialisation in both runs, so dense and MoE layers are not initialised identically. Mamba-based models also have up to about 20% more active parameters than the attention models.
 
 ## Update: results at GPU scale
 
@@ -128,18 +128,19 @@ We reran all six models at about 6× the active parameters (12 layers, d = 512, 
 
 | Model | Val bits per byte ↓ | Train tokens/s | Cache at 65K tokens (batch 4) | Decode ms/token at 65K |
 | --- | --- | --- | --- | --- |
-| Hybrid | **0.613** | 32.8K | 3.0 GB | 27.8 |
-| MoE-Mamba | 0.622 | 27.7K | **12.8 MB** | 6.9 |
-| MoE Transformer | 0.636 | 72.9K | 12.0 GB | 102.8 |
-| Mamba | 0.637 | 33.5K | **12.8 MB** | **3.6** |
-| MoE + sliding window | 0.641 | 66.6K | 48 MB | 7.6 |
-| Transformer | 0.655 | **133.4K** | 12.0 GB | 101.6 |
+| Hybrid | **0.610 ± 0.001** | 32.8K | 3.0 GB | 27.8 |
+| MoE-Mamba | 0.619 ± 0.001 | 27.7K | **12.8 MB** | 6.9 |
+| Mamba | 0.627 ± 0.003 | 33.5K | **12.8 MB** | **3.6** |
+| MoE Transformer | 0.637 ± 0.006 | 72.9K | 12.0 GB | 102.8 |
+| MoE + sliding window | 0.637 ± 0.001 | 66.6K | 48 MB | 7.6 |
+| Transformer | 0.651 ± 0.002 | **133.4K** | 12.0 GB | 101.6 |
 
-*Source: [`results_gpu/`](../results_gpu/) · one seed per model.*
+*Source: [`results_gpu_init/`](../results_gpu_init/) · mean ± standard deviation over three seeds, default initialisation. Speed and memory come from the first run.*
 
-- **The hybrid and MoE-Mamba are effectively tied** (0.613 vs 0.622, one seed), ahead of the rest.
+- **The hybrid came first in all three seeds**, ahead of MoE-Mamba by 0.008–0.010, about ten times either model's seed-to-seed spread. The Transformer came last in all three.
+- **The order hybrid, MoE-Mamba, Mamba held in every seed.** MoE Transformer and sliding window are tied.
 - **Gaps were smaller in this run.** The best model beat the Transformer by 6%, against 17% on the laptop. Model size, data and context all changed, so we cannot say which caused it.
-- **MoE models scored lower loss in both families** at matched compute (Transformer 0.655 → 0.636, Mamba 0.637 → 0.622). The initialisation difference above is a possible confound.
+- **MoE models scored lower loss in both families in every seed** (Transformer 0.651 → 0.637, Mamba 0.627 → 0.619).
 - **Long-context generation is where the gap is largest.** At 65K tokens, Mamba's cache is about 960× smaller than the Transformer's (12.8 MB vs 12 GB), and each token generates 28× faster (3.6 vs 102 ms), because attention re-reads the whole cache for every token.
 - **The training-speed gap was 4×**, up from 2.6×. We did not test why.
 
