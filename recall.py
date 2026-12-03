@@ -12,7 +12,7 @@ the answer positions.
 """
 import argparse, json, math, os, time
 import torch, torch.nn.functional as F
-from models import LM, Config, MoE
+from models import LM, Config, MoE, Attention, cache_bytes
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--arch", required=True)
@@ -28,6 +28,7 @@ ap.add_argument("--n_layer", type=int, default=4)
 ap.add_argument("--curriculum", action="store_true")  # no filler for 20% of steps, then grow to full length by 70%
 ap.add_argument("--init", default="repo", choices=["repo", "default"])  # default = PyTorch Linear init
 ap.add_argument("--eval_lens", default="", help="extra test lengths, e.g. 4096 for a model trained at 1024")
+ap.add_argument("--kv_heads", type=int, default=0)
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--out", default="results_recall")
 a = ap.parse_args()
@@ -56,7 +57,8 @@ def batch(B, g=None, L=L):
     return inp, tgt, mask
 
 
-cfg = Config(arch=a.arch, d=a.d, n_layer=a.n_layer, n_head=4, ctx=L)
+cfg = Config(arch=a.arch, d=a.d, n_layer=a.n_layer, n_head=4, kv_heads=a.kv_heads, ctx=L)
+name = a.arch + (f"_kvh{a.kv_heads}" if a.kv_heads else "")
 m = LM(cfg).to(dev)
 if a.init == "default":
     for mod in m.modules():
@@ -113,9 +115,16 @@ peak = torch.cuda.max_memory_allocated() / 2**30 if dev == "cuda" else None
 acc_by_len = {str(L): acc}
 for l in [int(v) for v in a.eval_lens.split(",") if v]:
     acc_by_len[str(l)] = evaluate(L=l)
+cache_mb = {32: {l: cache_bytes(m.init_cache(1, int(l), dev)) / 2**20 for l in acc_by_len}}   # one sequence
+acc_8bit = None
+if any(isinstance(b.mixer, Attention) for b in m.blocks):          # same weights, int8 keys and values
+    m.set_cache_bits(8)
+    acc_8bit = {l: evaluate(L=int(l)) for l in acc_by_len}
+    cache_mb[8] = {l: cache_bytes(m.init_cache(1, int(l), dev)) / 2**20 for l in acc_by_len}
+    m.set_cache_bits(32)
 os.makedirs(a.out, exist_ok=True)
-res = dict(arch=a.arch, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, seed=a.seed, init=a.init, curriculum=a.curriculum, batch=a.batch, accum=a.accum,
+res = dict(arch=a.arch, name=name, kv_heads=a.kv_heads or 4, params=m.param_counts()[0], acc_8bit=acc_8bit, cache_mb=cache_mb, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, seed=a.seed, init=a.init, curriculum=a.curriculum, batch=a.batch, accum=a.accum,
            window=(cfg.window or L // 4) if a.arch == "moe_swa" else None,
            accuracy=acc, acc_by_len=acc_by_len, step_time_s=step_t, peak_gb=peak, bag_baseline=1 / NKV, train_time_s=time.time() - t0, curve=curve, device=dev)
-json.dump(res, open(f"{a.out}/{a.arch}_L{L}.json", "w"), indent=1)
+json.dump(res, open(f"{a.out}/{name}_L{L}.json", "w"), indent=1)
 print(f"DONE {a.arch} L={L} recall accuracy {acc:.3f}  ({time.time() - t0:.0f}s)")

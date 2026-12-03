@@ -6,6 +6,7 @@ Five language-model architectures behind one interface, pure PyTorch (runs on CU
   moe_transformer  attention + MoE in every layer                    (Mixtral-style)
   moe_mamba        Mamba-2 + MoE in every layer                      (MoE-Mamba / BlackMamba-style)
   moe_swa          sliding-window attention + MoE in every layer  (Mixtral-v0.1-style)
+  light_hybrid     Mamba-2 with attention in 1 layer of 4, dense MLP in every layer (no MoE)
   hybrid           Mamba-2 with attention in 1 layer of 4, MoE in every layer  (Jamba-style)
 
 Every layer is: x += mixer(norm(x)); x += channel_mixer(norm(x)).
@@ -27,6 +28,7 @@ class Config:
     d: int = 256
     n_layer: int = 8
     n_head: int = 8             # attention heads
+    kv_heads: int = 0           # grouped-query attention: number of KV heads (0 = n_head)
     ctx: int = 512
     # Mamba-2
     expand: int = 2
@@ -67,9 +69,9 @@ def layer_kinds(cfg: Config):
             out.append(("mamba", "moe"))
         elif cfg.arch == "moe_swa":
             out.append(("swa", "moe"))
-        elif cfg.arch == "hybrid":
+        elif cfg.arch in ("hybrid", "light_hybrid"):
             mixer = "attn" if i % cfg.attn_every == cfg.attn_every // 2 else "mamba"
-            out.append((mixer, "moe"))
+            out.append((mixer, "moe" if cfg.arch == "hybrid" else "mlp"))
         else:
             raise ValueError(cfg.arch)
     return out
@@ -96,19 +98,50 @@ def rope(x, pos):
     return torch.stack([x1 * cos - x2 * sin, x1 * sin + x2 * cos], -1).flatten(-2)
 
 
+def to_int8(x):
+    """Symmetric int8 with one fp16 scale per token and head."""
+    sc = (x.abs().amax(-1, keepdim=True).float() / 127).clamp_min(1e-6).half()
+    return (x.float() / sc.float()).round().clamp(-127, 127).to(torch.int8), sc
+
+
+def from_int8(x, sc):
+    return x.float() * sc.float()
+
+
 class Attention(nn.Module):
     def __init__(self, cfg: Config, window: int = 0):
         super().__init__()
         self.window = window
-        self.h = cfg.n_head
-        self.qkv = nn.Linear(cfg.d, 3 * cfg.d, bias=False)
+        self.h, self.kh = cfg.n_head, cfg.kv_heads or cfg.n_head
+        assert self.h % self.kh == 0
+        self.dh = cfg.d // cfg.n_head
+        self.cache_bits = 32                                   # 8 = int8 keys and values (inference only)
+        if self.kh == self.h:
+            self.qkv = nn.Linear(cfg.d, 3 * cfg.d, bias=False)
+        else:
+            self.q = nn.Linear(cfg.d, cfg.d, bias=False)
+            self.kv = nn.Linear(cfg.d, 2 * self.kh * self.dh, bias=False)
         self.out = nn.Linear(cfg.d, cfg.d, bias=False)
+
+    def project(self, x):
+        B, T, D = x.shape
+        if self.kh == self.h:
+            return self.qkv(x).view(B, T, 3, self.h, self.dh).permute(2, 0, 3, 1, 4)
+        q = self.q(x).view(B, T, self.h, self.dh).transpose(1, 2)
+        k, v = self.kv(x).view(B, T, 2, self.kh, self.dh).permute(2, 0, 3, 1, 4)
+        return q, k, v
+
+    def share(self, x):                                       # repeat shared KV heads for each query head
+        return x if self.kh == self.h else x.repeat_interleave(self.h // self.kh, 1)
 
     def forward(self, x):
         B, T, D = x.shape
-        q, k, v = self.qkv(x).view(B, T, 3, self.h, D // self.h).permute(2, 0, 3, 1, 4)
+        q, k, v = self.project(x)
         pos = torch.arange(T, device=x.device)
         q, k = rope(q, pos), rope(k, pos)
+        if self.cache_bits == 8 and not self.training:         # what a reader of the int8 cache would see
+            k, v = from_int8(*to_int8(k)).to(k.dtype), from_int8(*to_int8(v)).to(v.dtype)
+        k, v = self.share(k), self.share(v)
         if self.window and self.window < T:
             i = torch.arange(T, device=x.device)
             mask = (i[None, :] <= i[:, None]) & (i[:, None] - i[None, :] < self.window)
@@ -119,24 +152,33 @@ class Attention(nn.Module):
 
     # --- recurrent decoding with a KV cache (grows with context) ---
     def init_cache(self, B, max_len, device):
-        dh = self.qkv.in_features // self.h
         if self.window:                                       # ring buffer: memory capped at `window` tokens
             max_len = min(max_len, self.window)
-        z = torch.zeros(B, self.h, max_len, dh, device=device)
+        if self.cache_bits == 8:
+            z = torch.zeros(B, self.kh, max_len, self.dh, device=device, dtype=torch.int8)
+            s = torch.zeros(B, self.kh, max_len, 1, device=device, dtype=torch.float16)
+            return {"k": z, "v": z.clone(), "ks": s, "vs": s.clone(), "t": 0}
+        z = torch.zeros(B, self.kh, max_len, self.dh, device=device)
         return {"k": z, "v": z.clone(), "t": 0}
 
     def step(self, x, cache):
         B, _, D = x.shape
-        q, k, v = self.qkv(x).view(B, 1, 3, self.h, D // self.h).permute(2, 0, 3, 1, 4)
+        q, k, v = self.project(x)
         t = cache["t"]
         pos = torch.tensor([t], device=x.device)
         q, k = rope(q, pos), rope(k, pos)
         slot = t % cache["k"].size(2)                         # keys carry RoPE, so slot order doesn't matter
-        cache["k"][:, :, slot] = k[:, :, 0]
-        cache["v"][:, :, slot] = v[:, :, 0]
+        for n_, val in (("k", k), ("v", v)):
+            if self.cache_bits == 8:
+                val, sc = to_int8(val)
+                cache[n_ + "s"][:, :, slot] = sc[:, :, 0]
+            cache[n_][:, :, slot] = val[:, :, 0]
         cache["t"] = t + 1
         n = min(t + 1, cache["k"].size(2))
-        y = F.scaled_dot_product_attention(q, cache["k"][:, :, :n], cache["v"][:, :, :n])
+        K, V = cache["k"][:, :, :n], cache["v"][:, :, :n]
+        if self.cache_bits == 8:
+            K, V = (from_int8(c, cache[s][:, :, :n]).to(q.dtype) for c, s in ((K, "ks"), (V, "vs")))
+        y = F.scaled_dot_product_attention(q, self.share(K), self.share(V))
         return self.out(y.transpose(1, 2).reshape(B, 1, D))
 
 
@@ -344,6 +386,10 @@ class LM(nn.Module):
         loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.reshape(-1))
         aux = sum((b.ffn.aux for b in self.blocks if isinstance(b.ffn, MoE)), torch.zeros((), device=idx.device))
         return logits, loss, aux
+
+    def set_cache_bits(self, bits):
+        for b in self.blocks:
+            if isinstance(b.mixer, Attention): b.mixer.cache_bits = bits
 
     def init_cache(self, B, max_len, device):
         return [b.mixer.init_cache(B, max_len, device) for b in self.blocks]
