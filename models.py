@@ -28,6 +28,7 @@ class Config:
     d: int = 256
     n_layer: int = 8
     n_head: int = 8             # attention heads
+    rope_frac: float = 1.0      # share of each head that RoPE rotates; the rest matches purely by content
     kv_heads: int = 0           # grouped-query attention: number of KV heads (0 = n_head)
     ctx: int = 512
     # Mamba-2
@@ -115,6 +116,7 @@ class Attention(nn.Module):
         self.h, self.kh = cfg.n_head, cfg.kv_heads or cfg.n_head
         assert self.h % self.kh == 0
         self.dh = cfg.d // cfg.n_head
+        self.rd = 2 * int(self.dh * cfg.rope_frac / 2)         # dims rotated by RoPE
         self.cache_bits = 32                                   # 8 = int8 keys and values (inference only)
         if self.kh == self.h:
             self.qkv = nn.Linear(cfg.d, 3 * cfg.d, bias=False)
@@ -122,6 +124,9 @@ class Attention(nn.Module):
             self.q = nn.Linear(cfg.d, cfg.d, bias=False)
             self.kv = nn.Linear(cfg.d, 2 * self.kh * self.dh, bias=False)
         self.out = nn.Linear(cfg.d, cfg.d, bias=False)
+
+    def pos(self, x, p):
+        return rope(x, p) if self.rd == self.dh else torch.cat([rope(x[..., :self.rd], p).to(x.dtype), x[..., self.rd:]], -1)
 
     def project(self, x):
         B, T, D = x.shape
@@ -138,7 +143,7 @@ class Attention(nn.Module):
         B, T, D = x.shape
         q, k, v = self.project(x)
         pos = torch.arange(T, device=x.device)
-        q, k = rope(q, pos), rope(k, pos)
+        q, k = self.pos(q, pos), self.pos(k, pos)
         if self.cache_bits == 8 and not self.training:         # what a reader of the int8 cache would see
             k, v = from_int8(*to_int8(k)).to(k.dtype), from_int8(*to_int8(v)).to(v.dtype)
         k, v = self.share(k), self.share(v)
@@ -166,7 +171,7 @@ class Attention(nn.Module):
         q, k, v = self.project(x)
         t = cache["t"]
         pos = torch.tensor([t], device=x.device)
-        q, k = rope(q, pos), rope(k, pos)
+        q, k = self.pos(q, pos), self.pos(k, pos)
         slot = t % cache["k"].size(2)                         # keys carry RoPE, so slot order doesn't matter
         for n_, val in (("k", k), ("v", v)):
             if self.cache_bits == 8:

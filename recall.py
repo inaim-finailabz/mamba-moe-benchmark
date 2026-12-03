@@ -5,7 +5,7 @@ Keys and values are re-drawn for every sequence, so the only way to answer a que
 to find its key earlier in the context and copy the value that followed it. The filler
 pushes the key/value pairs further back as the sequence length grows.
 
-Vocab (256): keys 0-99, values 100-199, filler 200-255. Loss and accuracy count only
+Default vocab (256): keys 0-99, values 100-199, filler 200-255. Loss and accuracy count only
 the answer positions.
 
   python recall.py --arch hybrid --len 1024 --out results_recall
@@ -28,6 +28,12 @@ ap.add_argument("--n_layer", type=int, default=4)
 ap.add_argument("--curriculum", action="store_true")  # no filler for 20% of steps, then grow to full length by 70%
 ap.add_argument("--init", default="repo", choices=["repo", "default"])  # default = PyTorch Linear init
 ap.add_argument("--eval_lens", default="", help="extra test lengths, e.g. 4096 for a model trained at 1024")
+ap.add_argument("--kv_curriculum", action="store_true")  # also grow the number of facts, from 2 to n_kv by 50% of steps
+ap.add_argument("--n_keys", type=int, default=100)
+ap.add_argument("--n_vals", type=int, default=100)
+ap.add_argument("--n_fill", type=int, default=56)
+ap.add_argument("--rope_frac", type=float, default=1.0)
+ap.add_argument("--n_head", type=int, default=4)
 ap.add_argument("--kv_heads", type=int, default=0)
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--out", default="results_recall")
@@ -35,29 +41,30 @@ a = ap.parse_args()
 
 dev = os.environ.get("RECALL_DEVICE") or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
 torch.manual_seed(a.seed)
-L, NKV, NK = a.len, a.n_kv, 100
-assert L >= 4 * NKV
+L, NKV, NK, NV = a.len, a.n_kv, a.n_keys, a.n_vals
+VOCAB = NK + NV + a.n_fill                                                       # keys | values | filler
+assert L >= 4 * NKV and NKV <= NK
 
 
-def batch(B, g=None, L=L):
-    keys = torch.rand(B, NK, device=dev, generator=g).argsort(1)[:, :NKV]       # distinct keys
-    vals = torch.randint(100, 200, (B, NKV), device=dev, generator=g)
-    x = torch.randint(200, 256, (B, L), device=dev, generator=g)                # filler
-    x[:, 0:2 * NKV:2], x[:, 1:2 * NKV:2] = keys, vals
-    order = torch.rand(B, NKV, device=dev, generator=g).argsort(1)               # queries in random order
-    q0 = L - 2 * NKV
+def batch(B, g=None, L=L, n=NKV):
+    keys = torch.rand(B, NK, device=dev, generator=g).argsort(1)[:, :n]          # distinct keys
+    vals = torch.randint(NK, NK + NV, (B, n), device=dev, generator=g)
+    x = torch.randint(NK + NV, VOCAB, (B, L), device=dev, generator=g)           # filler
+    x[:, 0:2 * n:2], x[:, 1:2 * n:2] = keys, vals
+    order = torch.rand(B, n, device=dev, generator=g).argsort(1)                 # queries in random order
+    q0 = L - 2 * n
     x[:, q0::2] = keys.gather(1, order)
     x[:, q0 + 1::2] = vals.gather(1, order)
     inp, tgt = x[:, :-1].clone(), x[:, 1:]
     # Hide the answers from the input. If they are visible, a model can cross off used values
     # and score H_n/n (34% for n=8) without ever matching a key.
-    inp[:, q0 + 1::2] = torch.randint(200, 256, inp[:, q0 + 1::2].shape, device=dev, generator=g)
+    inp[:, q0 + 1::2] = torch.randint(NK + NV, VOCAB, inp[:, q0 + 1::2].shape, device=dev, generator=g)
     mask = torch.zeros_like(tgt, dtype=torch.bool)
     mask[:, q0::2] = True                                                        # predict a_i from q_i
     return inp, tgt, mask
 
 
-cfg = Config(arch=a.arch, d=a.d, n_layer=a.n_layer, n_head=4, kv_heads=a.kv_heads, ctx=L)
+cfg = Config(arch=a.arch, d=a.d, n_layer=a.n_layer, n_head=a.n_head, rope_frac=a.rope_frac, kv_heads=a.kv_heads, ctx=L, vocab=VOCAB)
 name = a.arch + (f"_kvh{a.kv_heads}" if a.kv_heads else "")
 m = LM(cfg).to(dev)
 if a.init == "default":
@@ -92,13 +99,16 @@ for step in range(a.steps):
     ts = time.time()
     lr = a.lr * min(1, (step + 1) / 100) * 0.5 * (1 + math.cos(math.pi * step / a.steps))
     for gp in opt.param_groups: gp["lr"] = lr
-    cur = L
+    cur, n = L, NKV
+    if a.kv_curriculum:  # facts: half the steps use the current limit, half a random smaller number
+        nlim = 2 + int((NKV - 2) * min(1, max(0, (step / a.steps - 0.1) / 0.4)))
+        n = nlim if torch.rand(()) < 0.5 else int(torch.randint(1, nlim + 1, (1,)))
     if a.curriculum:  # sample a length between "no filler" and a limit that grows to L
-        lim = 4 * NKV + int((L - 4 * NKV) * min(1, max(0, (step / a.steps - 0.2) / 0.5)))
-        cur = 2 * int(torch.randint(2 * NKV, lim // 2 + 1, (1,)))
+        lim = 4 * n + int((L - 4 * n) * min(1, max(0, (step / a.steps - 0.2) / 0.5)))
+        cur = 2 * int(torch.randint(2 * n, lim // 2 + 1, (1,)))
     opt.zero_grad(set_to_none=True)
     for _ in range(a.accum):
-        inp, tgt, mask = batch(a.batch // a.accum, L=cur)
+        inp, tgt, mask = batch(a.batch // a.accum, L=cur, n=n)
         logits, aux = run(inp)
         loss = F.cross_entropy(logits[mask], tgt[mask]) + cfg.aux_coef * aux
         (loss / a.accum).backward()
@@ -123,7 +133,7 @@ if any(isinstance(b.mixer, Attention) for b in m.blocks):          # same weight
     cache_mb[8] = {l: cache_bytes(m.init_cache(1, int(l), dev)) / 2**20 for l in acc_by_len}
     m.set_cache_bits(32)
 os.makedirs(a.out, exist_ok=True)
-res = dict(arch=a.arch, name=name, kv_heads=a.kv_heads or 4, params=m.param_counts()[0], acc_8bit=acc_8bit, cache_mb=cache_mb, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, seed=a.seed, init=a.init, curriculum=a.curriculum, batch=a.batch, accum=a.accum,
+res = dict(arch=a.arch, name=name, kv_heads=a.kv_heads or a.n_head, n_head=a.n_head, rope_frac=a.rope_frac, params=m.param_counts()[0], acc_8bit=acc_8bit, cache_mb=cache_mb, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, seed=a.seed, init=a.init, curriculum=a.curriculum, kv_curriculum=a.kv_curriculum, n_keys=NK, n_vals=NV, batch=a.batch, accum=a.accum,
            window=(cfg.window or L // 4) if a.arch == "moe_swa" else None,
            accuracy=acc, acc_by_len=acc_by_len, step_time_s=step_t, peak_gb=peak, bag_baseline=1 / NKV, train_time_s=time.time() - t0, curve=curve, device=dev)
 json.dump(res, open(f"{a.out}/{name}_L{L}.json", "w"), indent=1)

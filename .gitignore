@@ -10,3 +10,4 @@ data/
 # first run had an init bug; kept locally only
 results_v1/
 results_log.txt
+server_backup_*/
