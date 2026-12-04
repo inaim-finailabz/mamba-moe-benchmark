@@ -34,6 +34,11 @@ ap.add_argument("--n_vals", type=int, default=100)
 ap.add_argument("--n_fill", type=int, default=56)
 ap.add_argument("--rope_frac", type=float, default=1.0)
 ap.add_argument("--n_head", type=int, default=4)
+ap.add_argument("--shift", action="store_true")  # facts start at a random place instead of token 0
+ap.add_argument("--ssm", type=int, default=2, choices=[2, 3])
+ap.add_argument("--d_state", type=int, default=64)
+ap.add_argument("--attn_conv", type=int, default=0)
+ap.add_argument("--attn_every", type=int, default=4)
 ap.add_argument("--kv_heads", type=int, default=0)
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--out", default="results_recall")
@@ -50,7 +55,8 @@ def batch(B, g=None, L=L, n=NKV):
     keys = torch.rand(B, NK, device=dev, generator=g).argsort(1)[:, :n]          # distinct keys
     vals = torch.randint(NK, NK + NV, (B, n), device=dev, generator=g)
     x = torch.randint(NK + NV, VOCAB, (B, L), device=dev, generator=g)           # filler
-    x[:, 0:2 * n:2], x[:, 1:2 * n:2] = keys, vals
+    o = int(torch.randint(0, L - 4 * n + 1, (1,), device=dev, generator=g)) if a.shift else 0
+    x[:, o:o + 2 * n:2], x[:, o + 1:o + 2 * n:2] = keys, vals
     order = torch.rand(B, n, device=dev, generator=g).argsort(1)                 # queries in random order
     q0 = L - 2 * n
     x[:, q0::2] = keys.gather(1, order)
@@ -64,8 +70,8 @@ def batch(B, g=None, L=L, n=NKV):
     return inp, tgt, mask
 
 
-cfg = Config(arch=a.arch, d=a.d, n_layer=a.n_layer, n_head=a.n_head, rope_frac=a.rope_frac, kv_heads=a.kv_heads, ctx=L, vocab=VOCAB)
-name = a.arch + (f"_kvh{a.kv_heads}" if a.kv_heads else "")
+cfg = Config(arch=a.arch, d=a.d, n_layer=a.n_layer, n_head=a.n_head, rope_frac=a.rope_frac, kv_heads=a.kv_heads, attn_conv=a.attn_conv, ssm=a.ssm, d_state=a.d_state, attn_every=a.attn_every, ctx=L, vocab=VOCAB)
+name = a.arch + (f"_kvh{a.kv_heads}" if a.kv_heads else "") + (f"_conv{a.attn_conv}" if a.attn_conv else "") + (f"_m{a.ssm}s{a.d_state}" if (a.ssm, a.d_state) != (2, 64) else "") + (f"_ae{a.attn_every}" if a.attn_every != 4 else "")
 m = LM(cfg).to(dev)
 if a.init == "default":
     for mod in m.modules():
@@ -133,7 +139,7 @@ if any(isinstance(b.mixer, Attention) for b in m.blocks):          # same weight
     cache_mb[8] = {l: cache_bytes(m.init_cache(1, int(l), dev)) / 2**20 for l in acc_by_len}
     m.set_cache_bits(32)
 os.makedirs(a.out, exist_ok=True)
-res = dict(arch=a.arch, name=name, kv_heads=a.kv_heads or a.n_head, n_head=a.n_head, rope_frac=a.rope_frac, params=m.param_counts()[0], acc_8bit=acc_8bit, cache_mb=cache_mb, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, seed=a.seed, init=a.init, curriculum=a.curriculum, kv_curriculum=a.kv_curriculum, n_keys=NK, n_vals=NV, batch=a.batch, accum=a.accum,
+res = dict(arch=a.arch, name=name, kv_heads=a.kv_heads or a.n_head, ssm=a.ssm, d_state=a.d_state, attn_layers=[i for i, b in enumerate(m.blocks) if isinstance(b.mixer, Attention)], shift=a.shift, n_head=a.n_head, attn_conv=a.attn_conv, rope_frac=a.rope_frac, params=m.param_counts()[0], acc_8bit=acc_8bit, cache_mb=cache_mb, len=L, n_kv=NKV, d=a.d, n_layer=a.n_layer, steps=a.steps, seed=a.seed, init=a.init, curriculum=a.curriculum, kv_curriculum=a.kv_curriculum, n_keys=NK, n_vals=NV, batch=a.batch, accum=a.accum,
            window=(cfg.window or L // 4) if a.arch == "moe_swa" else None,
            accuracy=acc, acc_by_len=acc_by_len, step_time_s=step_t, peak_gb=peak, bag_baseline=1 / NKV, train_time_s=time.time() - t0, curve=curve, device=dev)
 json.dump(res, open(f"{a.out}/{name}_L{L}.json", "w"), indent=1)

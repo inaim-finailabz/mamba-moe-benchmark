@@ -30,6 +30,8 @@ class Config:
     n_head: int = 8             # attention heads
     rope_frac: float = 1.0      # share of each head that RoPE rotates; the rest matches purely by content
     kv_heads: int = 0           # grouped-query attention: number of KV heads (0 = n_head)
+    ssm: int = 2                # 2 = Mamba-2, 3 = Mamba-3 (SISO)
+    attn_conv: int = 0          # causal depthwise conv of this width before attention (0 = none)
     ctx: int = 512
     # Mamba-2
     expand: int = 2
@@ -124,6 +126,9 @@ class Attention(nn.Module):
             self.q = nn.Linear(cfg.d, cfg.d, bias=False)
             self.kv = nn.Linear(cfg.d, 2 * self.kh * self.dh, bias=False)
         self.out = nn.Linear(cfg.d, cfg.d, bias=False)
+        self.cw = cfg.attn_conv
+        if self.cw:
+            self.sc = nn.Conv1d(cfg.d, cfg.d, self.cw, groups=cfg.d, padding=self.cw - 1)
 
     def pos(self, x, p):
         return rope(x, p) if self.rd == self.dh else torch.cat([rope(x[..., :self.rd], p).to(x.dtype), x[..., self.rd:]], -1)
@@ -141,6 +146,8 @@ class Attention(nn.Module):
 
     def forward(self, x):
         B, T, D = x.shape
+        if self.cw:
+            x = x + self.sc(x.transpose(1, 2))[..., :T].transpose(1, 2)
         q, k, v = self.project(x)
         pos = torch.arange(T, device=x.device)
         q, k = self.pos(q, pos), self.pos(k, pos)
@@ -157,6 +164,12 @@ class Attention(nn.Module):
 
     # --- recurrent decoding with a KV cache (grows with context) ---
     def init_cache(self, B, max_len, device):
+        c = self.init_kv(B, max_len, device)
+        if self.cw:
+            c["conv"] = torch.zeros(B, self.sc.in_channels, self.cw, device=device)
+        return c
+
+    def init_kv(self, B, max_len, device):
         if self.window:                                       # ring buffer: memory capped at `window` tokens
             max_len = min(max_len, self.window)
         if self.cache_bits == 8:
@@ -168,6 +181,9 @@ class Attention(nn.Module):
 
     def step(self, x, cache):
         B, _, D = x.shape
+        if self.cw:
+            cache["conv"] = torch.cat([cache["conv"][..., 1:], x.transpose(1, 2)], -1)
+            x = x + ((cache["conv"] * self.sc.weight[:, 0]).sum(-1) + self.sc.bias)[:, None]
         q, k, v = self.project(x)
         t = cache["t"]
         pos = torch.tensor([t], device=x.device)
@@ -295,6 +311,75 @@ class Mamba2(nn.Module):
         return self.out_proj(y)[:, None]
 
 
+class Mamba3(nn.Module):
+    """Mamba-3 SISO: input-dependent decay, trapezoidal update, rotating (complex) state, no conv.
+    Pure PyTorch port of state-spaces/mamba mamba3.py (rope_fraction 0.5, no out-proj norm, no MIMO)."""
+
+    def __init__(self, cfg: Config):
+        super().__init__()
+        di = cfg.expand * cfg.d
+        self.di, self.p, self.nh, self.n, self.chunk = di, cfg.headdim, di // cfg.headdim, cfg.d_state, cfg.chunk
+        self.na = (cfg.d_state // 2) // 2
+        self.in_proj = nn.Linear(cfg.d, 2 * di + 2 * self.n + 3 * self.nh + self.na, bias=False)
+        dt = torch.exp(torch.empty(self.nh).uniform_(math.log(1e-3), math.log(1e-1)))
+        self.dt_bias = nn.Parameter(torch.log(torch.expm1(dt)))
+        self.B_bias = nn.Parameter(torch.ones(self.nh, 1, self.n))
+        self.C_bias = nn.Parameter(torch.ones(self.nh, 1, self.n))
+        self.B_norm, self.C_norm = RMSNorm(self.n), RMSNorm(self.n)
+        self.D = nn.Parameter(torch.ones(self.nh))
+        self.out_proj = nn.Linear(di, cfg.d, bias=False)
+
+    def inputs(self, u):                                      # u: (b, t, d)
+        b, t, _ = u.shape
+        z, x, B, C, dt, A, trap, ang = self.in_proj(u).float().split(
+            [self.di, self.di, self.n, self.n, self.nh, self.nh, self.nh, self.na], -1)
+        A = -(A.clamp_min(0) + 1 / (1 - A.clamp_max(0))).clamp_min(1e-4)
+        dt = F.softplus(dt + self.dt_bias)
+        ang = torch.tanh(ang)[:, :, None] * math.pi * dt[..., None]          # (b, t, h, na)
+        B = self.B_norm(B)[:, :, None] + self.B_bias[:, 0]
+        C = self.C_norm(C)[:, :, None] + self.C_bias[:, 0]
+        return z, x.view(b, t, self.nh, self.p), B, C, dt, A * dt, torch.sigmoid(trap), ang
+
+    def rot(self, x, ang):
+        c, s = ang.cos(), ang.sin()
+        a, b = x[..., :2 * self.na:2], x[..., 1:2 * self.na:2]
+        return torch.cat([torch.stack([a * c - b * s, a * s + b * c], -1).flatten(-2), x[..., 2 * self.na:]], -1)
+
+    def forward(self, u):
+        b, T, _ = u.shape
+        with torch.autocast(u.device.type, enabled=False):
+            z, x, B, C, dt, Adt, trap, ang = self.inputs(u.float())
+            ang = ang.cumsum(1)
+            B, C = self.rot(B, ang), self.rot(C, ang)
+            # s_t = a_t s_(t-1) + a_t (1-trap_t) dt_t k_(t-1) v_(t-1) + trap_t dt_t k_t v_t
+            # so token j carries trap_j dt_j + (1-trap_(j+1)) dt_(j+1) at every later step, and only the first part at j
+            late = F.pad(((1 - trap) * dt)[:, 1:], (0, 0, 0, 1))
+            coef = trap * dt + late
+            pad = (-T) % self.chunk
+            args = [x * coef[..., None], Adt, B, C]
+            if pad:
+                args = [F.pad(a, (0, 0) * (a.dim() - 2) + (0, pad)) for a in args]
+            y, _ = ssd(*args, self.chunk)
+            y = y[:, :T] - (B * C).sum(-1, keepdim=True) * late[..., None] * x + x * self.D[:, None]
+            y = y.reshape(b, T, self.di) * F.silu(z)
+        return self.out_proj(y.to(u.dtype))
+
+    def init_cache(self, B, max_len, device):
+        z = lambda *s: torch.zeros(B, *s, device=device)
+        return {"ssm": z(self.nh, self.p, self.n), "k": z(self.nh, self.n), "v": z(self.nh, self.p), "ang": z(self.nh, self.na)}
+
+    def step(self, u, c):
+        z, x, B, C, dt, Adt, trap, ang = (t[:, 0] for t in self.inputs(u.float()))
+        c["ang"] = torch.remainder(c["ang"] + ang, 2 * math.pi)
+        B, C = self.rot(B, c["ang"]), self.rot(C, c["ang"])
+        outer = lambda v, k, w: w[..., None, None] * v[..., None] * k[:, :, None]
+        a = Adt.exp()
+        c["ssm"] = a[..., None, None] * c["ssm"] + outer(c["v"], c["k"], a * (1 - trap) * dt) + outer(x, B, trap * dt)
+        c["k"], c["v"] = B, x
+        y = (c["ssm"] @ C[..., None]).squeeze(-1) + x * self.D[:, None]
+        return self.out_proj(y.reshape(u.size(0), self.di) * F.silu(z))[:, None]
+
+
 # ----------------------------------------------------------------------------- channel mixers
 class MLP(nn.Module):
     def __init__(self, d, hidden):
@@ -353,7 +438,8 @@ class Block(nn.Module):
         self.kind = (mixer, ffn)
         self.n1, self.n2 = RMSNorm(cfg.d), RMSNorm(cfg.d)
         self.mixer = (Attention(cfg) if mixer == "attn" else
-                      Attention(cfg, window=cfg.window or cfg.ctx // 4) if mixer == "swa" else Mamba2(cfg))
+                      Attention(cfg, window=cfg.window or cfg.ctx // 4) if mixer == "swa" else
+                      Mamba3(cfg) if cfg.ssm == 3 else Mamba2(cfg))
         self.ffn = MoE(cfg) if ffn == "moe" else MLP(cfg.d, 4 * cfg.d)
 
     def forward(self, x):
