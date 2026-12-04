@@ -414,9 +414,11 @@ class MoE(nn.Module):
         frac = F.one_hot(topi, self.cfg.n_exp).float().sum((0, 1)) / topi.numel()
         self.aux = self.cfg.n_exp * (frac * probs.mean(0)).sum()
         self.load = frac.detach()
-        # sync-free capacity dispatch: each expert gets a fixed buffer of C slots, overflow tokens are dropped
+        # sync-free capacity dispatch: each expert gets a fixed buffer of C slots, overflow tokens are dropped.
+        # Only in training: at test time no token is dropped (C = N), so reading a whole text gives the same
+        # result as generating it one token at a time, where a single token can never overflow.
         N, k, E = x.size(0), self.cfg.top_k, self.cfg.n_exp
-        C = max(4, int(self.cfg.capacity * N * k / E))
+        C = max(4, int(self.cfg.capacity * N * k / E)) if self.training else N
         e_idx = topi.reshape(-1)                                       # (N*k,)
         oh = F.one_hot(e_idx, E)
         pos = ((torch.cumsum(oh, 0) - 1) * oh).sum(-1)                 # rank of this token inside its expert

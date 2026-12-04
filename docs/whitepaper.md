@@ -63,7 +63,7 @@ All six models share one codebase, one training loop and one data stream, so the
 - **Routing.** Token-choice top-2 with a Switch-style load-balancing loss (weight 0.01) and a capacity factor of 1.25. Experts stayed balanced: the least-used expert in any layer took about 10% of tokens, against an even 12.5%.
 - **Data.** TinyStories (GPT-4 version), modelled byte by byte with a 256-symbol vocabulary. Quality is reported in bits per byte on a held-out 5%.
 - **Training.** 8 layers, d = 256, context 512, batch 16, 732 steps (6M bytes), AdamW (lr 2e-3, cosine schedule, weight decay 0.1). One seed per model.
-- **Verification.** For every model, token-by-token decoding with its cache matches the full parallel forward pass to within 1e-4. A first run with a bad embedding initialisation was discarded and rerun.
+- **Verification.** For every model, token-by-token decoding with its cache matches the full parallel forward pass to within 1e-4. *Correction (December 4, 2026): when this paper was first published, that held only for the dense models. The MoE layers dropped tokens that overflowed an expert's buffer in the parallel pass, also at test time, so MoE decoding could differ from it. Test time now keeps every token and all models match. Training is unchanged, but the MoE validation scores below were measured with dropping on and may be slightly off.* A first run with a bad embedding initialisation was discarded and rerun.
 
 ## Results: quality
 
