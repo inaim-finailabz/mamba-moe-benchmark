@@ -30,7 +30,7 @@ class Config:
     n_head: int = 8             # attention heads
     rope_frac: float = 1.0      # share of each head that RoPE rotates; the rest matches purely by content
     kv_heads: int = 0           # grouped-query attention: number of KV heads (0 = n_head)
-    ssm: int = 2                # 2 = Mamba-2, 3 = Mamba-3 (SISO)
+    ssm: int = 2                # 2 = Mamba-2, 3 = Mamba-3 (SISO), 4 = Gated DeltaNet
     attn_conv: int = 0          # causal depthwise conv of this width before attention (0 = none)
     ctx: int = 512
     # Mamba-2
@@ -380,6 +380,96 @@ class Mamba3(nn.Module):
         return self.out_proj(y.reshape(u.size(0), self.di) * F.silu(z))[:, None]
 
 
+def gdn_chunk(q, k, v, g, beta, C):
+    """Chunked gated delta rule. q, k: (b, h, t, dk), v: (b, h, t, dv), g (log decay <= 0), beta: (b, h, t);
+    t a multiple of C. Matches S_t = exp(g_t) (I - beta_t k_t k_t^T) S_(t-1) + beta_t k_t v_t^T, o_t = S_t^T q_t."""
+    b, h, t, dk = q.shape
+    n = t // C
+    q, k, v = (x.reshape(b, h, n, C, -1) for x in (q, k, v))
+    g, beta = g.reshape(b, h, n, C), beta.reshape(b, h, n, C)
+    G = g.cumsum(-1)                                             # decay from the chunk start, per position
+    low = torch.ones(C, C, dtype=torch.bool, device=q.device).tril()
+    dec = (G[..., :, None] - G[..., None, :]).masked_fill(~low, float("-inf")).exp()   # decay from j to i, j <= i
+    kb = k * beta[..., None]
+    A = (kb @ k.transpose(-1, -2) * dec).tril(-1)              # strictly lower: earlier writes this one corrects
+    eye = torch.eye(C, device=q.device).expand_as(A)
+    Tm = torch.linalg.solve_triangular(eye + A.transpose(-1, -2), eye, upper=True, unitriangular=True).transpose(-1, -2)
+    W = Tm @ (kb * G.exp()[..., None])                            # how the incoming state shifts each write
+    U = Tm @ (v * beta[..., None])                                # writes made within the chunk
+    S = q.new_zeros(b, h, dk, v.size(-1)); out = []
+    for i in range(n):
+        vn = U[:, :, i] - W[:, :, i] @ S
+        o = (q[:, :, i] * G[:, :, i, :, None].exp()) @ S + (q[:, :, i] @ k[:, :, i].transpose(-1, -2) * dec[:, :, i]) @ vn
+        out.append(o)
+        gl = G[:, :, i, -1]
+        S = S * gl.exp()[..., None, None] + (k[:, :, i] * (gl[..., None] - G[:, :, i]).exp()[..., None]).transpose(-1, -2) @ vn
+    return torch.stack(out, 2).reshape(b, h, t, -1), S
+
+
+class GatedDeltaNet(nn.Module):
+    """Gated DeltaNet (Yang, Kautz and Hatamizadeh, 2024): a fixed-size state that replaces the value stored
+    under a key (delta rule) and fades with a learned gate. Plain PyTorch; key size d_state, so with the
+    defaults the state per layer equals Mamba-2's (4 heads x 64 x 64)."""
+
+    def __init__(self, cfg: Config):
+        super().__init__()
+        self.cfg = cfg
+        di = cfg.expand * cfg.d
+        self.di, self.dk = di, cfg.d_state
+        self.nh = di // cfg.d_state
+        self.dv = di // self.nh
+        self.in_proj = nn.Linear(cfg.d, 4 * di + 2 * self.nh, bias=False)          # q, k, v, out gate, decay, beta
+        self.conv = nn.Conv1d(3 * di, 3 * di, cfg.d_conv, groups=3 * di, padding=cfg.d_conv - 1)
+        self.dt_bias = nn.Parameter(torch.log(torch.expm1(torch.exp(torch.empty(self.nh).uniform_(math.log(1e-3), math.log(1e-1))))))
+        self.A_log = nn.Parameter(torch.log(torch.empty(self.nh).uniform_(1, 16)))
+        self.norm = RMSNorm(self.dv)
+        self.out_proj = nn.Linear(di, cfg.d, bias=False)
+
+    def _gates(self, a, b):
+        return -torch.exp(self.A_log) * F.softplus(a + self.dt_bias), torch.sigmoid(b)   # log decay, write strength
+
+    def _heads(self, qkv, *lead):
+        q, k, v = qkv.split(self.di, -1)
+        q = F.normalize(q.view(*lead, self.nh, self.dk), dim=-1) * self.dk ** -0.5
+        k = F.normalize(k.view(*lead, self.nh, self.dk), dim=-1)
+        return q, k, v.view(*lead, self.nh, self.dv)
+
+    def _out(self, o, z):
+        return self.out_proj((self.norm(o).flatten(-2) * F.silu(z)))
+
+    def forward(self, u):
+        B, T, _ = u.shape
+        qkv, z, a, b = self.in_proj(u).split([3 * self.di, self.di, self.nh, self.nh], -1)
+        qkv = F.silu(self.conv(qkv.transpose(1, 2))[..., :T].transpose(1, 2))
+        with torch.autocast(u.device.type, enabled=False):
+            q, k, v = self._heads(qkv.float(), B, T)
+            g, beta = self._gates(a.float(), b.float())
+            pad = (-T) % self.cfg.chunk
+            args = [x.transpose(1, 2) for x in (q, k, v, g, beta)]               # heads first
+            if pad:
+                args = [F.pad(x, (0, 0, 0, pad)) if x.dim() == 4 else F.pad(x, (0, pad)) for x in args]
+            o, _ = gdn_chunk(*args, self.cfg.chunk)
+            o = o[:, :, :T].transpose(1, 2)
+        return self._out(o.to(u.dtype), z)
+
+    def init_cache(self, B, max_len, device):
+        return {"conv": torch.zeros(B, 3 * self.di, self.cfg.d_conv, device=device),
+                "ssm": torch.zeros(B, self.nh, self.dk, self.dv, device=device)}
+
+    def step(self, u, cache):
+        qkv, z, a, b = self.in_proj(u[:, 0]).split([3 * self.di, self.di, self.nh, self.nh], -1)
+        cache["conv"] = torch.roll(cache["conv"], -1, -1)
+        cache["conv"][..., -1] = qkv
+        qkv = F.silu((cache["conv"] * self.conv.weight[:, 0]).sum(-1) + self.conv.bias)
+        q, k, v = self._heads(qkv.float(), u.size(0))
+        g, beta = self._gates(a.float(), b.float())
+        S = cache["ssm"] * g.exp()[..., None, None]
+        S = S + beta[..., None, None] * k[..., None] * (v - torch.einsum("bhk,bhkv->bhv", k, S))[:, :, None]
+        cache["ssm"] = S
+        o = torch.einsum("bhk,bhkv->bhv", q, S)
+        return self._out(o.to(u.dtype), z)[:, None]
+
+
 # ----------------------------------------------------------------------------- channel mixers
 class MLP(nn.Module):
     def __init__(self, d, hidden):
@@ -441,7 +531,7 @@ class Block(nn.Module):
         self.n1, self.n2 = RMSNorm(cfg.d), RMSNorm(cfg.d)
         self.mixer = (Attention(cfg) if mixer == "attn" else
                       Attention(cfg, window=cfg.window or cfg.ctx // 4) if mixer == "swa" else
-                      Mamba3(cfg) if cfg.ssm == 3 else Mamba2(cfg))
+                      Mamba3(cfg) if cfg.ssm == 3 else GatedDeltaNet(cfg) if cfg.ssm == 4 else Mamba2(cfg))
         self.ffn = MoE(cfg) if ffn == "moe" else MLP(cfg.d, 4 * cfg.d)
 
     def forward(self, x):

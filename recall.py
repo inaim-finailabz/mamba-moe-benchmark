@@ -35,7 +35,7 @@ ap.add_argument("--n_fill", type=int, default=56)
 ap.add_argument("--rope_frac", type=float, default=1.0)
 ap.add_argument("--n_head", type=int, default=4)
 ap.add_argument("--shift", action="store_true")  # facts start at a random place instead of token 0
-ap.add_argument("--ssm", type=int, default=2, choices=[2, 3])
+ap.add_argument("--ssm", type=int, default=2, choices=[2, 3, 4])   # 4 = Gated DeltaNet
 ap.add_argument("--d_state", type=int, default=64)
 ap.add_argument("--attn_conv", type=int, default=0)
 ap.add_argument("--attn_every", type=int, default=4)
@@ -71,7 +71,7 @@ def batch(B, g=None, L=L, n=NKV):
 
 
 cfg = Config(arch=a.arch, d=a.d, n_layer=a.n_layer, n_head=a.n_head, rope_frac=a.rope_frac, kv_heads=a.kv_heads, attn_conv=a.attn_conv, ssm=a.ssm, d_state=a.d_state, attn_every=a.attn_every, ctx=L, vocab=VOCAB)
-name = a.arch + (f"_kvh{a.kv_heads}" if a.kv_heads else "") + (f"_conv{a.attn_conv}" if a.attn_conv else "") + (f"_m{a.ssm}s{a.d_state}" if (a.ssm, a.d_state) != (2, 64) else "") + (f"_ae{a.attn_every}" if a.attn_every != 4 else "")
+name = a.arch + (f"_kvh{a.kv_heads}" if a.kv_heads else "") + (f"_conv{a.attn_conv}" if a.attn_conv else "") + ("_gdn" if a.ssm == 4 else "") + (f"_m{a.ssm}s{a.d_state}" if a.ssm != 4 and (a.ssm, a.d_state) != (2, 64) else "") + (f"_ae{a.attn_every}" if a.attn_every != 4 else "")
 m = LM(cfg).to(dev)
 if a.init == "default":
     for mod in m.modules():
