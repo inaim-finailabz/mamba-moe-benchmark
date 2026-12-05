@@ -1,6 +1,6 @@
 # Beyond the Transformer: Mamba, MoE and Hybrids Head to Head
 
-A light white paper · December 1, 2026 · FinAI Labz · [PDF version](whitepaper.pdf)
+A light white paper · December 1, 2026 · AI Labz · [PDF version](whitepaper.pdf)
 
 > **Update, December 2, 2026.** The GPU-scale results now use PyTorch's default initialisation and three seeds per model. The first single-seed run used an initialisation with which a small Transformer failed a 32-token recall task that it solved with the default (one seed). After retraining, the hybrid is first and the Transformer last in all three seeds. The laptop results below still use the old initialisation and one seed.
 
